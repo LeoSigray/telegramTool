@@ -330,6 +330,20 @@ textarea:focus{border-color:var(--blue)}
 .search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
 .search-feed-meta{margin:0}
 .search-feed-person{width:auto;padding:0 12px;font-size:14px;min-height:44px}
+.search-radar-panel{display:grid;gap:18px;justify-items:center;padding:8px 0 20px}
+.search-radar{display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;
+  width:min(68vw,244px);aspect-ratio:1;border:1px solid var(--card-b);border-radius:50%;background:var(--blue-soft);color:var(--blue-ink)}
+.search-radar::before,.search-radar::after{content:"";position:absolute;inset:17%;border:1px solid currentColor;border-radius:50%;opacity:.22}
+.search-radar::after{inset:34%}
+.search-radar i{display:none;position:absolute;inset:0;border-radius:50%;background:conic-gradient(transparent 76%,var(--blue));opacity:.32}
+.search-radar[data-phase="running"] i{display:block;animation:search-radar-turn 2.7s linear infinite}
+.search-radar span{display:grid;place-items:center;width:58px;height:58px;border:1px solid var(--card-b);border-radius:50%;background:var(--card);z-index:1}
+.search-radar span svg{width:24px;height:24px}
+.search-radar-copy{text-align:center;max-width:33ch}
+.search-radar-copy strong{font-size:21px}
+.search-radar-copy .note{margin:5px 0 0}
+@keyframes search-radar-turn{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.search-radar[data-phase="running"] i{animation:none}}
 .search-option{overflow:hidden;background:var(--card);border:2px solid var(--card-b)}
 .search-option.featured{background:var(--blue-soft);border-color:#d2a323}
 :root[data-theme="dark"] .search-option.featured{background:#17375f;border-color:#e7ba3d}
@@ -503,7 +517,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=results-1"></script>
+<script src="static/miniapp-search.js?v=radar-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

@@ -22,6 +22,7 @@ const SearchFlow = (() => {
   let settings;
   let feedKind = "people";
   let feedEpoch = 0;
+  let detailEpoch = 0;
   const feedLabels = {people: "Люди", groups: "Чаты", channels: "Каналы"};
 
   function key(name) { return "mini-search:" + S.me.user.id + ":" + name; }
@@ -192,17 +193,36 @@ const SearchFlow = (() => {
     };
   }
 
+  function radar(phase, label, note, action = "") {
+    return `<div class="search-radar-panel">
+      <div class="search-radar" data-phase="${phase}" aria-hidden="true"><i></i><span>${ICON.inbox}</span></div>
+      <div class="search-radar-copy" role="status"><strong>${esc(label)}</strong><p class="note">${esc(note)}</p></div>
+      ${action}</div>`;
+  }
+
   async function start() {
     if (S.me.channel?.status !== "ready" || submitting) return;
     const config = settings || load("settings");
-    if (!config) { options(); return; }
+    open("radar");
+    if (!config || !Object.hasOwn(modes, config.kind)) {
+      display("Радар", radar("idle", "Выберите, что искать", "Людей, чаты или каналы — настройки можно изменить в любой момент.",
+        button("radarChoose", "Выбрать, что искать")));
+      $("radarChoose").onclick = options;
+      return;
+    }
     submitting = true;
     renderHome();
+    const active = () => S.tab === "search" && step === "radar";
+    display("Радар", radar("starting", "Запускаем поиск", modes[config.kind].title));
     try {
       const {id} = await api("searches", "POST", config);
-      if (S.tab === "home") details(id, "home");
+      if (active()) await details(id, "home");
     } catch (error) {
-      toast(error.message);
+      if (active()) {
+        display("Радар", radar("failed", "Не удалось запустить поиск", error.message,
+          button("radarRetry", "Повторить", "soft")));
+        $("radarRetry").onclick = start;
+      }
     } finally { submitting = false; renderHome(); }
   }
 
@@ -291,17 +311,27 @@ const SearchFlow = (() => {
     detailsFrom = from;
     detailId = id;
     open("details");
-    display("Результаты поиска", '<p class="note">Загрузка…</p>');
-    const active = () => S.tab === "search" && step === "details" && detailId === id;
+    const epoch = ++detailEpoch;
+    let lastPhase;
+    function paint(phase, label, note, action = "") {
+      if (lastPhase === phase) return;
+      lastPhase = phase;
+      display("Радар", radar(phase, label, note, action));
+      if (phase === "queued" || phase === "running") {
+        $("pendingCollections").onclick = () => showTab("collections");
+      }
+      if (phase === "connection") $("radarRefresh").onclick = () => details(id, from);
+    }
+    paint("starting", "Проверяем статус", "Загружаем данные поиска.");
+    const active = () => S.tab === "search" && step === "details" && detailId === id && epoch === detailEpoch;
     async function refresh() {
       try {
         const result = await api("searches/" + id);
         if (!active()) return;
         if (result.status === "running" || result.status === "queued") {
-          display(modes[result.kind].result, `<div class="card empty"><b>${status(result)}</b>Можно закрыть экран. Поиск появится в «Результатах».</div>
-            ${button("pendingCollections", "К результатам", "soft")}`);
-          $("pendingCollections").onclick = () => showTab("collections");
-          setTimeout(() => { if (active()) refresh(); }, 2300);
+          paint(result.status, status(result), `${modes[result.kind].title}. Можно закрыть экран — поиск продолжится.`,
+            button("pendingCollections", "К результатам", "soft"));
+          setTimeout(() => active() ? refresh() : undefined, 2300);
           return;
         }
         const people = result.kind === "people";
@@ -318,7 +348,8 @@ const SearchFlow = (() => {
           el.onclick = () => compose(result.id, recipient);
         });
       } catch (error) {
-        if (active()) display("Результаты поиска", `<p class="err">${esc(error.message)}</p>`);
+        if (active()) paint("connection", "Не удалось обновить статус", error.message,
+          button("radarRefresh", "Обновить статус", "soft"));
       }
     }
     await refresh();
