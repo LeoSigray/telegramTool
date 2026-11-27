@@ -84,8 +84,7 @@ const SearchFlow = (() => {
     const area = $("searchFlowScreen");
     area.innerHTML = `<div class="search-stack"><header class="search-heading">${backButton ?
       `<button id="searchBack" class="backbtn" type="button" aria-label="Назад">${ICON.back}</button>` : ""}
-      <h1 class="title">${esc(title)}</h1>${!backButton && step === "collections" ?
-        '<button type="button" class="btn soft search-history-link" id="searchHistory">История</button>' : ""}</header>${body}</div>`;
+      <h1 class="title">${esc(title)}</h1></header>${body}</div>`;
     area.scrollTop = 0;
     if ($("searchBack")) $("searchBack").onclick = back;
     syncBack();
@@ -267,7 +266,6 @@ const SearchFlow = (() => {
     const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch;
     function paint(body) {
       display("Результаты", body, false);
-      $("searchHistory").onclick = historyScreen;
     }
     paint('<p class="note">Загружаем результаты…</p>');
     try {
@@ -290,8 +288,7 @@ const SearchFlow = (() => {
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>${button("searchFromEmpty", "Перейти к поиску", "soft")}`}`);
-        if ($("searchFromEmpty")) $("searchFromEmpty").onclick = () => showTab("home");
+          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}`);
         const area = $("searchFlowScreen");
         area.querySelectorAll("[data-feed-kind]").forEach(el => el.onclick = () => {
           feedKind = el.dataset.feedKind; render();
@@ -306,32 +303,6 @@ const SearchFlow = (() => {
     } catch (error) {
       if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>${button("retrySearchFeed", "Повторить", "soft")}`);
       if (active()) $("retrySearchFeed").onclick = collections;
-    }
-  }
-
-  async function historyScreen() {
-    step = "history";
-    const epoch = ++feedEpoch;
-    const active = () => S.tab === "collections" && step === "history" && epoch === feedEpoch;
-    function paint(body) {
-      display("История поисков", `${button("searchHistoryBack", "К результатам", "soft")}${body}`, false);
-      $("searchHistoryBack").onclick = collections;
-    }
-    paint('<p class="note">Загружаем историю…</p>');
-    try {
-      const searches = await api("searches");
-      if (!active()) return;
-      paint(searches.length ? searches.map(row =>
-        `<button type="button" class="card search-card" data-search-id="${row.id}">
-          <span class="ava">${row.kind === "people" ? ICON.msg : ICON.inbox}</span>
-          <span class="grow"><b>${modes[row.kind].title}</b><small>${esc(row.project_kind === "channel" ? "@" + row.project : row.project)}</small>
-          <small>${status(row)} · ${esc(when(row.created_at))}</small></span>${ICON.chev}
-        </button>`).join("") : '<div class="card empty"><b>Пока нет запусков</b>Здесь будет история поиска.</div>');
-      $("searchFlowScreen").querySelectorAll("[data-search-id]").forEach(el => {
-        el.onclick = () => details(Number(el.dataset.searchId), "history");
-      });
-    } catch (error) {
-      if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>`);
     }
   }
 
@@ -425,13 +396,12 @@ const SearchFlow = (() => {
 
   function canGoBack() { return S.tab === "search"; }
   function activeTab() {
-    if (step === "details") return detailsFrom === "history" ? "collections" : detailsFrom;
+    if (step === "details") return detailsFrom;
     return step === "project" ? projectFrom : "home";
   }
   function back() {
     if (step === "filters" && filtersFromHome) showTab("home");
     else if (step === "filters") options();
-    else if (step === "details" && detailsFrom === "history") { showTab("collections"); historyScreen(); }
     else if (step === "details") showTab(detailsFrom);
     else if (step === "project") showTab(projectFrom);
     else showTab("home");
