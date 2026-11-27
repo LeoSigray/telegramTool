@@ -20,6 +20,8 @@ const SearchFlow = (() => {
   let detailsFrom = "collections";
   let submitting = false;
   let settings;
+  let radarKind = null;
+  let filtersFromRadar = false;
   let feedKind = "people";
   let feedEpoch = 0;
   let detailEpoch = 0;
@@ -162,10 +164,11 @@ const SearchFlow = (() => {
       ["Участники", "Минимум участников"] : ["Подписчики", "Минимум подписчиков"]};
   }
 
-  function filters(mode, focusName) {
+  function filters(mode, focusName, fromRadar = false) {
+    filtersFromRadar = fromRadar;
     open("filters");
     const previous = settings || load("settings");
-    const config = previous?.kind === mode ? previous : {};
+    const config = load("filters:" + mode) || (previous?.kind === mode ? previous : {});
     const people = mode === "people";
     const labels = filterLabels(mode);
     display("Фильтры", `<p class="note">${modes[mode].title}</p><form id="searchFilters" class="search-stack">
@@ -189,27 +192,52 @@ const SearchFlow = (() => {
         ...(people ? {min_chats:Number(data.get("min_chats")), requests_only:data.has("requests_only")} :
           {min_members:Number(data.get("min_members"))})};
       remember("settings", settings);
-      showTab("home");
+      remember("filters:" + mode, settings);
+      if (fromRadar) showRadar();
+      else showTab("home");
     };
   }
 
-  function radar(phase, label, note, action = "") {
+  function radar(phase, label, note, action = "", center = "") {
     return `<div class="search-radar-panel">
-      <div class="search-radar" data-phase="${phase}" aria-hidden="true"><i></i><span>${ICON.inbox}</span></div>
+      <div class="search-radar" data-phase="${phase}" ${center ? "" : 'aria-hidden="true"'}><i></i>${center || `<span>${ICON.inbox}</span>`}</div>
       <div class="search-radar-copy" role="status"><strong>${esc(label)}</strong><p class="note">${esc(note)}</p></div>
       ${action}</div>`;
   }
 
-  async function start() {
+  function start() {
     if (S.me.channel?.status !== "ready" || submitting) return;
-    const config = settings || load("settings");
+    const previous = settings || load("settings");
+    radarKind = Object.hasOwn(modes, previous?.kind) ? previous.kind : null;
+    showRadar();
+  }
+
+  function showRadar(error = "") {
     open("radar");
-    if (!config || !Object.hasOwn(modes, config.kind)) {
-      display("Радар", radar("idle", "Выберите, что искать", "Людей, чаты или каналы — настройки можно изменить в любой момент.",
-        button("radarChoose", "Выбрать, что искать")));
-      $("radarChoose").onclick = options;
-      return;
+    const tabs = Object.entries(feedLabels).map(([kind, label]) => `<button type="button" id="radar-kind-${kind}"
+      class="${radarKind === kind ? "on" : ""}" aria-pressed="${radarKind === kind}">${label}</button>`).join("");
+    const actions = `<div class="seg search-result-types search-radar-types" role="group" aria-label="Что ищем">${tabs}</div>
+      <button type="button" class="btn soft" id="radarFilters" ${radarKind ? "" : "disabled"}>Настройки поиска</button>`;
+    display("Радар", radar("idle", error ? "Не удалось запустить поиск" : radarKind ? modes[radarKind].title : "Выберите, что искать",
+      error || (radarKind ? "Нажмите «Найти», чтобы запустить поиск." : "Выберите один тип для этого запуска."), actions,
+      `<button id="radarRun" class="search-radar-run btn primary" type="button" ${radarKind ? "" : "disabled"}>Найти</button>`));
+    for (const kind of Object.keys(modes)) {
+      $("radar-kind-" + kind).onclick = () => {
+        radarKind = kind;
+        showRadar();
+        $("radar-kind-" + kind).focus?.({preventScroll:true});
+      };
     }
+    $("radarFilters").onclick = () => { if (radarKind) filters(radarKind, null, true); };
+    $("radarRun").onclick = runRadar;
+  }
+
+  async function runRadar() {
+    if (S.me.channel?.status !== "ready" || submitting || !radarKind) return;
+    const previous = settings || load("settings");
+    const config = {...(load("filters:" + radarKind) || (previous?.kind === radarKind ? previous : {})), kind:radarKind};
+    settings = config;
+    remember("settings", config);
     submitting = true;
     renderHome();
     const active = () => S.tab === "search" && step === "radar";
@@ -218,11 +246,7 @@ const SearchFlow = (() => {
       const {id} = await api("searches", "POST", config);
       if (active()) await details(id, "home");
     } catch (error) {
-      if (active()) {
-        display("Радар", radar("failed", "Не удалось запустить поиск", error.message,
-          button("radarRetry", "Повторить", "soft")));
-        $("radarRetry").onclick = start;
-      }
+      if (active()) showRadar(error.message);
     } finally { submitting = false; renderHome(); }
   }
 
@@ -401,7 +425,8 @@ const SearchFlow = (() => {
     return step === "project" ? projectFrom : "home";
   }
   function back() {
-    if (step === "filters") options();
+    if (step === "filters" && filtersFromRadar) showRadar();
+    else if (step === "filters") options();
     else if (step === "details" && detailsFrom === "history") { showTab("collections"); historyScreen(); }
     else if (step === "details") showTab(detailsFrom);
     else if (step === "project") showTab(projectFrom);
