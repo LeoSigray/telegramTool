@@ -7,11 +7,11 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../api/stat
 function fixture(config, api) {
   const nodes = new Map(), timers = [];
   const $ = id => {
-    if (!nodes.has(id)) nodes.set(id, {setAttribute() {}, querySelectorAll: () => []});
+    if (!nodes.has(id)) nodes.set(id, {dataset: {}, setAttribute() {}, querySelectorAll: () => []});
     return nodes.get(id);
   };
   const S = {tab: 'home', me: {channel: {status: 'ready'}, user: {id: 1}, search_flow: {free: true}}};
-  const ctx = {S, api, $, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
+  const ctx = {S, api: (path, ...args) => path === "search-feed" ? Promise.resolve({people:[],groups:[],channels:[]}) : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
     showTab(tab) { S.tab = tab; }, setTimeout(fn) { timers.push(fn); },
     localStorage: {getItem: () => JSON.stringify(config)}};
   const flow = vm.runInNewContext(source + '\nSearchFlow', ctx);
@@ -22,22 +22,23 @@ test('тап сразу открывает радар, затем видны о�
   let accept;
   const states = [{status: 'queued'}, {status: 'running'}, {status: 'done', items: []}];
   const fx = fixture({kind: 'people'}, (path, method) => method === 'POST' ? new Promise(r => { accept = r; }) :
-    Promise.resolve({id: 7, kind: 'people', ...states.shift()}));
+    Promise.resolve({items:[{kind:'people',count:0,...states.shift()}]}));
   fx.flow.renderHome();
   assert.match(fx.$('orb').innerHTML, /Начать поиск/);
   for (const name of ['Люди', 'Чаты', 'Каналы']) assert.match(fx.$('searchHomeTypes').innerHTML, new RegExp(name));
   const action = fx.flow.start();
-  assert.equal(fx.S.tab, 'search');
-  assert.match(fx.html(), /search-radar/);
+  assert.equal(fx.S.tab, 'home');
+  assert.equal(fx.$('homeSearchRadar').hidden, false);
+  assert.equal(fx.$('orb').hidden, true);
   assert.equal(typeof accept, 'function');
-  assert.doesNotMatch(fx.html(), /radarRun/);
+  assert.doesNotMatch(fx.html() || "", /radarRun/);
   accept({id: 7}); await action;
-  assert.match(fx.html(), /В очереди/);
+  assert.match(fx.$('hint').textContent, /В очереди/);
   await fx.timers.shift()();
-  assert.match(fx.html(), /data-phase="running"/);
+  assert.equal(fx.$('homeSearchRadar').dataset.phase, 'running');
   await fx.timers.shift()();
-  assert.match(fx.html(), /Ничего не нашли/);
-  assert.doesNotMatch(fx.html(), /data-phase="running"/);
+  assert.match(fx.$('hint').textContent, /Ничего не нашли/);
+  assert.equal(fx.$('homeSearchRadar').hidden, true);
 });
 
 test('без настроек радар предлагает выбор, не отправляя запрос', async () => {
@@ -60,11 +61,31 @@ test('без настроек радар предлагает выбор, не �
 test('ответ на запуск не возвращает пользователя на радар после ухода', async () => {
   let accept;
   const fx = fixture({kind: 'people'}, (path, method) => {
-    assert.equal(method, 'POST'); return new Promise(r => { accept = r; });
+    if (method === 'POST') return new Promise(r => { accept = r; });
+    return Promise.resolve({items:[{kind:'people',status:'queued',count:0}]});
   });
   const action = fx.flow.start();
   fx.S.tab = 'collections';
   accept({id: 7}); await action;
   assert.equal(fx.S.tab, 'collections');
-  assert.equal(fx.timers.length, 0);
+  assert.equal(fx.timers.length, 1);
+});
+
+test('несколько типов уходят одной задачей, отмена остаётся на главной', async () => {
+  let request;
+  const fx = fixture(null, (path, method, body) => {
+    if (path === 'search-batches') { request = body; return Promise.resolve({id: 7}); }
+    const status = path.endsWith('/cancel') ? 'canceled' : 'running';
+    return Promise.resolve({items:[{kind:'people',status,count:0},{kind:'channels',status,count:0}]});
+  });
+  fx.flow.renderHome();
+  fx.$('home-kind-people').onclick();
+  fx.$('home-kind-channels').onclick();
+  await fx.flow.start();
+  assert.equal(JSON.stringify(request.searches.map(x=>x.kind)), '["people","channels"]');
+  assert.equal(fx.S.tab,'home');
+  assert.equal(fx.$('homeSearchRadar').hidden,false);
+  await fx.$('homeSearchCancel').onclick();
+  assert.equal(fx.$('homeSearchRadar').hidden,true);
+  assert.match(fx.$('hint').textContent,/Поиск отменён/);
 });

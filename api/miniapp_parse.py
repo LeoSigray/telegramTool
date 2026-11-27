@@ -266,21 +266,42 @@ async def _run_search(search: dict) -> None:
     items = {}
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
-        try:
-            await find_people(user, MAX_BATCH, search=search, items=items)
-        except ChannelProfileUnavailable:
-            brief = search["filters"]["brief"].strip()
-            if user["channel_kind"] != "channel" or not brief:
-                raise
-            log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
-            await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
-                              search=search, items=items)
+        async with asyncio.timeout(MAX_MINUTES * 60 / search["filters"].get("budget_parts", 1)):
+            try:
+                await find_people(user, MAX_BATCH, search=search, items=items)
+            except ChannelProfileUnavailable:
+                brief = search["filters"]["brief"].strip()
+                if user["channel_kind"] != "channel" or not brief:
+                    raise
+                log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
+                await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
+                                  search=search, items=items)
+        store.finish_search(search["id"], list(items.values()))
+    except TimeoutError:
         store.finish_search(search["id"], list(items.values()))
     except asyncio.CancelledError:
         raise
     except Exception:
         log.exception("[miniapp-parse] поиск %s завершился с ошибкой", search["id"])
         store.finish_search(search["id"], None)
+
+async def _run_cancelable_search(search: dict) -> None:
+    search_id = search["id"]
+    if store.search_canceled(search_id):
+        return
+    # Отмена из HTTP записывается в БД; воркер прерывает свой текущий прогон.
+    task = asyncio.create_task(_run_search(search))
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=1)
+            if not task.done() and store.search_canceled(search_id):
+                return
+        await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 async def _prewarm_once() -> bool:
     """Найти человека заранее тому, кто ещё не нажимал. True — что-то делали.
@@ -320,7 +341,7 @@ async def worker_loop() -> None:
             if search_flow():
                 search = store.claim_search()
                 if search:
-                    await _run_search(search)
+                    await _run_cancelable_search(search)
                     continue
             tg = store.next_search()
             if tg is None:

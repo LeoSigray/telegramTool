@@ -21,5 +21,46 @@ class SearchFeedTest(unittest.TestCase):
             self.assertEqual(result['channels'], [])
 
 
+class SearchCancelTest(unittest.TestCase):
+    def test_cancel_is_owner_scoped_and_terminal(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(store, "DB_PATH", Path(temp) / "cancel.db"):
+            store.init_store()
+            with store._conn() as db:
+                db.execute("INSERT INTO mini_users(tg_id,channel,channel_kind,channel_status,created_at) VALUES (1,'тема','topic','ready','now')")
+            sid = store.create_search(1, 'people', {})
+            self.assertIsNone(store.cancel_search(2, sid))
+            self.assertEqual(store.claim_search()['id'], sid)
+            self.assertEqual(store.cancel_search(1, sid), 'canceled')
+            store.finish_search(sid, [{'name':'Late result'}])
+            store.recover_searches()
+            self.assertEqual(store.get_search(1, sid)['status'], 'canceled')
+            self.assertIsNone(store.claim_search())
+            oid = store.create_search(1, 'groups', {})
+            self.assertEqual(store.cancel_search(1, oid), 'canceled')
+            self.assertIsNone(store.claim_search())
+
+
+class SearchBatchTest(unittest.TestCase):
+    def test_batch_keeps_all_types_and_cancels_only_outstanding_jobs(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(store, "DB_PATH", Path(temp) / "batch.db"):
+            store.init_store()
+            store.init_store()
+            with store._conn() as db:
+                db.execute("INSERT INTO mini_users(tg_id,channel,channel_kind,channel_status,created_at) VALUES (1,'тема','topic','ready','now')")
+            specs = [('people', {'min_chats': 3}), ('groups', {'min_members': 50}), ('channels', {'min_members': 500})]
+            batch = store.create_search_batch(1, specs)
+            self.assertEqual(store.create_search_batch(1, [('groups', {})]), batch)
+            self.assertIsNone(store.get_search_batch(2, batch))
+            rows = store.get_search_batch(1, batch)
+            self.assertEqual([row['kind'] for row in rows], ['people', 'groups', 'channels'])
+            self.assertEqual([row['filters']['budget_parts'] for row in rows], [3, 3, 3])
+            one = store.claim_search()['id']
+            store.finish_search(one, [{'name': 'Result'}])
+            store.claim_search()
+            self.assertIsNone(store.get_search_batch(2, batch, cancel=True))
+            self.assertEqual([row['status'] for row in store.get_search_batch(1, batch, cancel=True)], ['done', 'canceled', 'canceled'])
+            self.assertIsNone(store.claim_search())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -121,7 +121,7 @@ def init_store() -> None:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ix_mini_searches_user ON mini_searches(tg_id, id DESC);
-            CREATE UNIQUE INDEX IF NOT EXISTS ix_mini_searches_active ON mini_searches(tg_id)
+            CREATE INDEX IF NOT EXISTS ix_mini_searches_pending ON mini_searches(tg_id, id)
                 WHERE status IN ('queued','running');
 
             -- чат поддержки: покупатель пишет «поддержке», отвечает оператор через бота
@@ -153,6 +153,12 @@ def init_store() -> None:
                 PRIMARY KEY (conversation_id, tg_id)
             );
         """)
+        c.execute("BEGIN IMMEDIATE")
+        if "batch_id" not in {r["name"] for r in c.execute("PRAGMA table_info(mini_searches)")}:
+            c.execute("ALTER TABLE mini_searches ADD COLUMN batch_id INTEGER")
+        c.execute("DROP INDEX IF EXISTS ix_mini_searches_active")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_mini_searches_batch ON mini_searches(tg_id,batch_id)")
+        c.commit()
         have = {r["name"] for r in c.execute("PRAGMA table_info(mini_users)")}
         for col, kind in (("channel", "TEXT"), ("offer_text", "TEXT"), ("channel_status", "TEXT"),
                           ("channel_error", "TEXT"), ("channel_kind", "TEXT"),
@@ -439,6 +445,40 @@ def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
         ).lastrowid
 
 
+def create_search_batch(tg_id: int, specs: list[tuple[str, dict]]) -> int | None:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        active = c.execute("SELECT COALESCE(batch_id,id) FROM mini_searches WHERE tg_id=?"
+                           " AND status IN ('queued','running') ORDER BY id LIMIT 1", (tg_id,)).fetchone()
+        if active:
+            return active[0]
+        user = c.execute("SELECT channel,channel_kind,channel_brief FROM mini_users WHERE tg_id=?"
+                         " AND channel_status='ready'", (tg_id,)).fetchone()
+        if not user or not user["channel"] or not specs:
+            return None
+        batch = None
+        for kind, filters in specs:
+            config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs)}
+            row = c.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,batch_id)"
+                            " VALUES (?,?,?,?,?,?,?)", (tg_id,kind,user["channel"],user["channel_kind"] or "channel",
+                                                       json.dumps(config,ensure_ascii=False),_now(),batch))
+            if batch is None:
+                batch = row.lastrowid
+                c.execute("UPDATE mini_searches SET batch_id=? WHERE id=?", (batch,batch))
+        return batch
+
+
+def get_search_batch(tg_id: int, batch: int, *, cancel: bool = False) -> list[dict] | None:
+    key = "tg_id=? AND (batch_id=? OR (batch_id IS NULL AND id=?))"
+    args = (tg_id,batch,batch)
+    with _conn() as c:
+        if cancel:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("UPDATE mini_searches SET status='canceled' WHERE " + key + " AND status IN ('queued','running')", args)
+        rows = c.execute("SELECT * FROM mini_searches WHERE " + key + " ORDER BY id", args).fetchall()
+        return [_search_record(row) for row in rows] if rows else None
+
+
 def _search_record(row: sqlite3.Row) -> dict:
     return {**dict(row), "filters": json.loads(row["filters"]), "items": json.loads(row["items"])}
 
@@ -510,6 +550,22 @@ def finish_search(search_id: int, items: list[dict] | None) -> None:
     with _conn() as c:
         c.execute("UPDATE mini_searches SET status=?,items=? WHERE id=? AND status='running'",
                   ("failed" if items is None else "done", json.dumps(items or [], ensure_ascii=False), search_id))
+
+
+def cancel_search(tg_id: int, search_id: int) -> str | None:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("UPDATE mini_searches SET status='canceled' WHERE id=? AND tg_id=?"
+                  " AND status IN ('queued','running')", (search_id, tg_id))
+        row = c.execute("SELECT status FROM mini_searches WHERE id=? AND tg_id=?",
+                        (search_id, tg_id)).fetchone()
+        return row["status"] if row else None
+
+
+def search_canceled(search_id: int) -> bool:
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM mini_searches WHERE id=? AND status='canceled'",
+                         (search_id,)).fetchone() is not None
 
 
 def recover_searches() -> None:

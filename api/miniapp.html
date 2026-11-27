@@ -344,7 +344,26 @@ textarea:focus{border-color:var(--blue)}
 .search-radar[data-phase="running"] i{display:block;animation:search-radar-turn 2.7s linear infinite}
 .search-radar span{display:grid;place-items:center;width:58px;height:58px;border:1px solid var(--card-b);border-radius:50%;background:var(--card);z-index:1}
 .search-radar span svg{width:24px;height:24px}
-.search-home-types{width:min(86%,330px)}
+#orb[hidden],#homeSearchRadar[hidden]{display:none}
+#homeSearchRadar{width:min(70vw,280px);aspect-ratio:1/1}
+#homeSearchCancel{position:relative;z-index:1;width:auto;min-height:44px;padding:0 14px;font-size:13px;border-radius:20px;background:var(--card);color:var(--blue-ink)}
+#home:has(.search-home-project:not([hidden])){justify-content:flex-start;gap:18px}
+#home:has(.search-home-project:not([hidden])) .stage{flex:none;gap:12px;min-height:0}
+#plaque[hidden],.search-home-project[hidden],#searchSetupBtn[hidden]{display:none}
+.search-home-project{width:min(100%,420px);display:grid;gap:4px;color:var(--ink)}
+.search-home-project button{border:0;background:none;color:inherit;text-align:left;padding:0;min-height:44px;cursor:pointer}
+.search-home-project b{display:block;font-size:clamp(21px,6vw,30px);overflow-wrap:anywhere;line-height:1.15}
+.search-home-project small,.search-home-setup small{display:block;color:var(--ink2);font-size:13px}
+#homeSearchRadar,#home:has(.search-home-project:not([hidden])) #orb{width:min(66vw,37dvh,280px);flex:none}
+#home:has(.search-home-project:not([hidden])) .hint{margin:0;min-height:20px}
+.search-home-types{width:min(100%,420px);padding:0;background:none;gap:8px}
+.search-home-types button{height:auto;min-height:62px;padding:7px 3px;border-radius:16px;border:1px solid var(--card-b);background:var(--card)}
+.search-home-types button.on{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue);color:var(--blue-ink)}
+.search-home-types small{display:block;min-height:16px;font-size:11px;font-weight:500;color:var(--ink2)}
+#searchSetupBtn.search-home-setup{width:min(100%,420px);display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;padding:10px 12px;text-align:left;min-height:52px;color:var(--ink);cursor:pointer}
+#searchSetupBtn.search-home-setup[hidden]{display:none}
+#searchSetupBtn.search-home-setup:disabled{opacity:.65;cursor:default}
+.search-home-setup small{overflow-wrap:anywhere}
 .search-home-types[hidden]{display:none}
 .search-radar-copy{text-align:center;max-width:33ch}
 .search-radar-copy strong{font-size:21px}
@@ -398,11 +417,18 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 
 <main id="home" class="screen">
   <div id="plaque" class="plaque"></div>
+  <div id="searchHomeProject" class="search-home-project" hidden>
+    <small>Клиент в один клик</small>
+    <button id="searchHomeEdit" type="button"><b id="searchHomeTitle"></b><small>Ваша ниша · нажмите, чтобы изменить</small></button>
+  </div>
   <div class="stage">
     <button id="orb" class="orb-wrap" type="button"></button>
+    <div id="homeSearchRadar" class="search-radar" hidden>
+      <i aria-hidden="true"></i><button type="button" class="btn soft" id="homeSearchCancel">Отменить</button>
+    </div>
     <div id="hint" class="hint"></div>
     <div id="searchHomeTypes" class="seg search-result-types search-home-types" role="group" aria-label="Что ищем" hidden></div>
-    <button id="searchSetupBtn" class="btn soft" type="button" hidden>Настроить</button>
+    <button id="searchSetupBtn" class="card search-home-setup" type="button" hidden><span aria-hidden="true">⚙</span><span><b>Настройки поиска</b><small id="homeFilterSummary"></small></span><span aria-hidden="true">›</span></button>
   </div>
 </main>
 
@@ -525,7 +551,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=outreach-1"></script>
+<script src="static/miniapp-search.js?v=home-radar-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

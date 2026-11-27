@@ -19,6 +19,8 @@ const SearchFlow = (() => {
   let detailId = null;
   let detailsFrom = "collections";
   let submitting = false;
+  let homeJob = null;
+  let homeNotice = "";
   let settings;
   let homeKind;
   let filtersFromHome = false;
@@ -35,45 +37,106 @@ const SearchFlow = (() => {
     try { return JSON.parse(localStorage.getItem(key(name))); } catch { return null; }
   }
 
-  function selectedKind() {
+  let homeCounts = null;
+  let homeCountsKey = null;
+  let homeCountsPending = null;
+
+  function selectedKinds() {
     if (homeKind !== undefined) return homeKind;
     const saved = load("homeChoice");
-    const kind = saved ? saved.kind : (settings || load("settings"))?.kind;
-    return Object.hasOwn(modes, kind) ? kind : null;
+    const defaults = [saved ? saved.kind : (settings || load("settings"))?.kind];
+    return (Array.isArray(saved?.kinds) ? saved.kinds : defaults).filter(kind => Object.hasOwn(modes, kind));
+  }
+
+  function configFor(kind) {
+    const previous = settings || load("settings");
+    return {...(load("filters:" + kind) || (previous?.kind === kind ? previous : {})), kind};
+  }
+
+  function updateHomeCounts(force = false) {
+    const channel = S.me.channel;
+    if (channel?.status !== "ready") return;
+    const project = JSON.stringify([S.me.user.id, channel.kind, channel.handle]);
+    if (!force && (homeCountsKey === project || homeCountsPending === project)) return;
+    if (homeCountsKey !== project) homeCounts = null;
+    const request = api("search-feed");
+    homeCountsPending = project;
+    homeCountsRequest = request;
+    request.then(feed => {
+      if (homeCountsRequest !== request) return;
+      homeCounts = Object.fromEntries(Object.keys(modes).map(kind => [kind, (feed[kind] || []).length]));
+      homeCountsKey = project;
+      paintHomeCounts();
+    }).catch(() => {}).finally(() => { if (homeCountsRequest === request) homeCountsPending = null; });
+  }
+  let homeCountsRequest;
+
+  function paintHomeCounts() {
+    for (const kind of Object.keys(modes)) {
+      const label = document.getElementById("home-count-" + kind);
+      if (label) label.textContent = homeCounts ? `${fmt(homeCounts[kind])} в базе` : "";
+    }
+    if (!homeJob && !homeNotice) {
+      const kinds = selectedKinds();
+      if (kinds.length && homeCounts) $("hint").textContent = `В базе: ${fmt(kinds.reduce((n, kind) => n + homeCounts[kind], 0))}`;
+    }
+  }
+
+  function homeFilters() {
+    const kinds = selectedKinds();
+    if (kinds.length === 1) { filters(kinds[0], null, true); return; }
+    open("home-filters");
+    display("Настройки поиска", kinds.map(kind => button("home-filter-" + kind, feedLabels[kind], "soft")).join(""));
+    for (const kind of kinds) $("home-filter-" + kind).onclick = () => filters(kind, null, true);
   }
 
   function renderHome() {
-    const ready = S.me.channel?.status === "ready";
-    const building = S.me.channel?.status === "building";
-    const orb = $("orb");
-    $("plaque").className = "plaque single";
-    $("plaque").innerHTML = `<div class="txt"><i class="search-online"></i>${fmt(S.me.search_flow.online)} онлайн</div>`;
-    const kind = selectedKind();
-    orb.disabled = !ready || !kind || submitting;
+    const channel = S.me.channel;
+    const ready = channel?.status === "ready";
+    const building = channel?.status === "building";
+    const orb = $("orb"), plaque = $("plaque"), project = $("searchHomeProject");
+    plaque.hidden = true;
+    project.hidden = false;
+    $("searchHomeTitle").textContent = channel?.handle ? (channel.kind === "channel" ? "@" : "") + channel.handle : "Укажите канал или нишу";
+    $("searchHomeEdit").onclick = () => openProject("home");
+    const kinds = selectedKinds();
+    orb.disabled = !ready || !kinds.length || submitting || !!homeJob;
     S.orbMode = "";
     orb.innerHTML = `<span class="orb-halo"></span><span class="orb ${orb.disabled ? "gray" : ""}"><span class="in">${ICON.send}<span class="lbl">Начать поиск</span></span></span>`;
     orb.setAttribute("aria-label", "Начать поиск");
     $("hint").textContent = building ? "Изучаем ваш канал или нишу…" : ready ?
-      (kind ? modes[kind].title : "Выберите, что искать") :
-      (S.me.channel?.error || "Укажите канал или нишу, чтобы начать");
+      (kinds.length ? "Можно начать поиск" : "Выберите, что искать") :
+      (channel?.error || "Укажите канал или нишу, чтобы начать");
     const types = $("searchHomeTypes");
     types.hidden = !ready;
     types.innerHTML = ready ? Object.entries(feedLabels).map(([id, label]) => `<button type="button" id="home-kind-${id}"
-      class="${kind === id ? "on" : ""}" aria-pressed="${kind === id}">${label}</button>`).join("") : "";
+      class="${kinds.includes(id) ? "on" : ""}" aria-pressed="${kinds.includes(id)}" ${homeJob ? "disabled" : ""}><b>${label}</b><small id="home-count-${id}"></small></button>`).join("") : "";
     if (ready) for (const id of Object.keys(modes)) {
       $("home-kind-" + id).onclick = () => {
-        homeKind = selectedKind() === id ? null : id;
-        remember("homeChoice", {kind:homeKind});
+        const selected = selectedKinds();
+        homeKind = selected.includes(id) ? selected.filter(k => k !== id) : [...selected, id];
+        homeNotice = "";
+        remember("homeChoice", {kinds:homeKind});
         renderHome();
         $("home-kind-" + id).focus?.({preventScroll:true});
       };
     }
     const setup = $("searchSetupBtn");
-    setup.hidden = false;
-    setup.disabled = ready && !kind;
-    setup.textContent = ready ? "Настройки поиска" : "Настроить";
-    setup.onclick = () => ready && selectedKind() ? filters(selectedKind(), null, true) :
-      !ready ? openProject("home") : undefined;
+    setup.hidden = !ready;
+    setup.disabled = !!homeJob || !kinds.length;
+    $("homeFilterSummary").textContent = kinds.map(id => {
+      const f = configFor(id);
+      const summary = [`${f.days ?? 30} дн.`];
+      if (id === "people" && f.requests_only) summary.unshift("целевые запросы");
+      if (id !== "people") summary.push(`от ${fmt(f.min_members ?? 100)}`);
+      return kinds.length > 1 ? `${feedLabels[id]}: ${summary.join(", ")}` : summary.join(" · ");
+    }).join(" · ");
+    setup.onclick = homeFilters;
+    renderHomeSearch();
+    if (ready) {
+      updateHomeCounts();
+      paintHomeCounts();
+    }
   }
 
   function button(id, label, style = "primary") {
@@ -215,8 +278,10 @@ const SearchFlow = (() => {
           {min_members:Number(data.get("min_members"))})};
       remember("settings", settings);
       remember("filters:" + mode, settings);
-      homeKind = mode;
-      remember("homeChoice", {kind:mode});
+      if (!fromHome) {
+        homeKind = [mode];
+        remember("homeChoice", {kinds:homeKind});
+      }
       showTab("home");
     };
   }
@@ -228,28 +293,94 @@ const SearchFlow = (() => {
       ${action}</div>`;
   }
 
+  function renderHomeSearch() {
+    const job = homeJob;
+    $("orb").hidden = !!job;
+    const figure = $("homeSearchRadar");
+    figure.hidden = !job;
+    if (job) {
+      figure.dataset.phase = job.phase;
+      const cancel = $("homeSearchCancel");
+      cancel.disabled = !job.id || job.canceling;
+      cancel.onclick = cancelHomeSearch;
+      $("hint").textContent = job.error || (job.canceling ? "Отменяем поиск…" :
+        job.phase === "running" ? "Идёт поиск" : job.phase === "queued" ? "В очереди" : "Запускаем поиск…");
+    } else if (homeNotice) $("hint").textContent = homeNotice;
+  }
+
+  function endHomeSearch(job, message) {
+    if (homeJob !== job) return;
+    homeJob = null;
+    homeNotice = message;
+    renderHome();
+    updateHomeCounts(true);
+  }
+
+  function completeHomeSearch(job, status, count) {
+    endHomeSearch(job, status === "canceled" ? "Поиск отменён" : status === "failed" ? "Поиск не удался" :
+      count === 0 ? "Ничего не нашли" : count ? `Найдено ${fmt(count)} · в «Результатах»` : "Поиск завершён · в «Результатах»");
+  }
+
+  function applyProgress(job, rows) {
+    if (homeJob !== job) return false;
+    const count = rows.reduce((sum, row) => sum + row.count, 0);
+    const running = rows.some(row => row.status === "running");
+    if (!running && !rows.some(row => row.status === "queued")) {
+      const status = rows.some(row => row.status === "canceled") ? "canceled" :
+        rows.every(row => row.status === "failed") ? "failed" : "done";
+      completeHomeSearch(job, status, count);
+      return false;
+    }
+    job.phase = running ? "running" : "queued";
+    if (!job.canceling) job.error = "";
+    return true;
+  }
+
+  async function pollHomeSearch(job) {
+    if (homeJob !== job) return;
+    try {
+      const {items} = await api("search-batches/" + job.id);
+      if (!applyProgress(job, items)) return;
+    } catch {
+      job.error = "Не удалось обновить статус. Повторяем…";
+    }
+    if (homeJob === job) {
+      renderHomeSearch();
+      setTimeout(() => pollHomeSearch(job), 2300);
+    }
+  }
+
+  async function cancelHomeSearch() {
+    const job = homeJob;
+    if (!job?.id || job.canceling) return;
+    job.canceling = true;
+    job.error = "";
+    renderHomeSearch();
+    try {
+      const {items} = await api("search-batches/" + job.id + "/cancel", "POST");
+      applyProgress(job, items);
+    } catch {
+      if (homeJob === job) toast("Не удалось отменить поиск. Попробуйте ещё раз.");
+    } finally {
+      job.canceling = false;
+      if (homeJob === job) renderHomeSearch();
+    }
+  }
+
   async function start() {
-    const kind = selectedKind();
-    if (S.tab !== "home" || S.me.channel?.status !== "ready" || submitting || !kind) return;
-    const previous = settings || load("settings");
-    if (previous?.kind && !load("filters:" + previous.kind)) remember("filters:" + previous.kind, previous);
-    const config = {...(load("filters:" + kind) || (previous?.kind === kind ? previous : {})), kind};
-    open("radar");
-    settings = config;
-    remember("settings", config);
+    const kinds = selectedKinds();
+    if (S.tab !== "home" || S.me.channel?.status !== "ready" || submitting || homeJob || !kinds.length) return;
+    homeNotice = "";
+    const job = homeJob = {phase:"starting", id:null, canceling:false, error:""};
     submitting = true;
     renderHome();
-    const active = () => S.tab === "search" && step === "radar";
-    display("Радар", radar("starting", "Запускаем поиск", modes[config.kind].title));
     try {
-      const {id} = await api("searches", "POST", config);
-      if (active()) await details(id, "home");
+      const {id} = await api("search-batches", "POST", {searches:kinds.map(configFor)});
+      job.id = id;
+      await pollHomeSearch(job);
     } catch (error) {
-      if (active()) {
-        display("Радар", radar("failed", "Не удалось запустить поиск", error.message,
-          button("radarHome", "На главную", "soft")));
-        $("radarHome").onclick = () => showTab("home");
-      }
+      endHomeSearch(job, "Не удалось запустить поиск");
+      toast(error.message);
     } finally { submitting = false; renderHome(); }
   }
 
@@ -257,6 +388,7 @@ const SearchFlow = (() => {
     if (row.status === "queued") return "В очереди";
     if (row.status === "running") return "Идёт поиск";
     if (row.status === "failed") return "Поиск не удался";
+    if (row.status === "canceled") return "Поиск отменён";
     return "Найдено " + row.count;
   }
 
@@ -417,6 +549,7 @@ const SearchFlow = (() => {
         </article>`).join("");
         display(modes[result.kind].result, `<p class="note">${esc(result.project_kind === "channel" ? "@" + result.project : result.project)}</p>
           ${result.status === "failed" ? '<div class="card empty"><b>Поиск не удался</b>Попробуйте запустить его снова.</div>' :
+            result.status === "canceled" ? '<div class="card empty"><b>Поиск отменён</b></div>' :
             cards ? `<p class="note">Найдено ${result.items.length}${people && !S.me.search_flow.free ? ' · первое сообщение платное' : ''}</p>${cards}` :
             '<div class="card empty"><b>Ничего не нашли</b>Попробуйте изменить фильтры.</div>'}`);
         $("searchFlowScreen").querySelectorAll("[data-recipient]").forEach(el => {

@@ -336,6 +336,10 @@ class SearchIn(BaseModel):
     requests_only: bool = False
 
 
+class SearchBatchIn(BaseModel):
+    searches: list[SearchIn] = Field(min_length=1, max_length=3)
+
+
 def require_search_flow() -> None:
     if not search_flow():
         raise HTTPException(status_code=404, detail="Не найдено")
@@ -359,6 +363,33 @@ def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
     if search_id is None:
         raise HTTPException(status_code=409, detail="Сначала укажите канал или нишу")
     return {"id": search_id}
+
+
+@router.post("/api/search-batches", dependencies=[Depends(require_search_flow)])
+def create_search_batch(body: SearchBatchIn, user: dict = Depends(current_user)) -> dict:
+    if len({item.kind for item in body.searches}) != len(body.searches):
+        raise HTTPException(422, "Типы поиска не должны повторяться")
+    batch = store.create_search_batch(user["tg_id"], [(item.kind, item.model_dump(exclude={"kind"})) for item in body.searches])
+    if batch is None:
+        raise HTTPException(409, "Сначала укажите канал или нишу")
+    return {"id": batch}
+
+
+def _search_batch(tg_id: int, batch: int, *, cancel: bool = False) -> dict:
+    rows = store.get_search_batch(tg_id, batch, cancel=cancel)
+    if rows is None:
+        raise HTTPException(404, "Поиск не найден")
+    return {"items": [{"kind": row["kind"], "status": row["status"], "count": len(row["items"])} for row in rows]}
+
+
+@router.get("/api/search-batches/{batch}", dependencies=[Depends(require_search_flow)])
+def search_batch(batch: int, user: dict = Depends(current_user)) -> dict:
+    return _search_batch(user["tg_id"], batch)
+
+
+@router.post("/api/search-batches/{batch}/cancel", dependencies=[Depends(require_search_flow)])
+def cancel_search_batch(batch: int, user: dict = Depends(current_user)) -> dict:
+    return _search_batch(user["tg_id"], batch, cancel=True)
 
 
 @router.get("/api/search-feed", dependencies=[Depends(require_search_flow)])
@@ -401,6 +432,12 @@ def search_outreach(body: OutreachIn, user: dict = Depends(current_user)) -> dic
                         "payment": (402, "Недостаточно оплаченных сообщений")}[status]
         raise HTTPException(code, detail)
     return {"queued": count, "balance": store.paid_messages(user["tg_id"]), "limit": MAX_PENDING_TAPS}
+@router.post("/api/searches/{search_id}/cancel", dependencies=[Depends(require_search_flow)])
+def cancel_search(search_id: int, user: dict = Depends(current_user)) -> dict:
+    status = store.cancel_search(user["tg_id"], search_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Поиск не найден")
+    return {"status": status}
 
 
 class SearchMessageIn(BaseModel):
