@@ -389,6 +389,25 @@ textarea:focus{border-color:var(--blue)}
 .search-field{display:grid;gap:7px;font-weight:600;font-size:15px}
 .search-field input,.search-field select{min-height:48px;font-weight:400}
 .search-field textarea{min-height:116px}
+.filter-intro{margin:-10px 0 0}
+.filter-form{width:100%;gap:12px}
+.filter-block,.filter-toggle,.filter-more{min-width:0;margin:0;border:1px solid var(--card-b);border-radius:18px;padding:13px;background:var(--card);color:var(--ink)}
+fieldset.filter-block{padding-top:7px}
+.filter-block legend{padding:0 6px;font-size:15px;font-weight:700}
+.filter-block .field{width:100%;box-sizing:border-box}
+.filter-form small,.filter-block .note{display:block;margin:0;color:var(--ink2);font-size:13px;font-weight:500;line-height:1.4}
+.filter-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.filter-chips label{position:relative;flex:1;min-width:max-content;cursor:pointer}
+.filter-chips input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.filter-chips span{display:grid;place-items:center;min-height:44px;padding:0 10px;border:1px solid var(--card-b);border-radius:13px;color:var(--ink2);font-size:14px}
+.filter-chips input:checked+span{background:var(--blue-soft);color:var(--blue-ink);border-color:var(--blue);font-weight:700}
+.filter-chips input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
+.filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;cursor:pointer}
+.filter-toggle b{display:block;margin-bottom:3px}
+.filter-toggle input{width:22px;height:22px;flex:none;accent-color:var(--blue)}
+.filter-more summary{min-height:28px;cursor:pointer;font-weight:600}
+.filter-more .filter-block{border:0;padding:6px 0 0}
+.filter-save{min-height:48px;margin-top:2px}
 .search-card{display:flex;align-items:center;gap:12px;text-align:left;padding:14px 16px;width:100%}
 .search-card b,.search-card small{display:block;overflow-wrap:anywhere}
 .search-card small{font-size:14px;color:var(--ink2);margin-top:4px}
@@ -551,7 +570,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=home-radar-1"></script>
+<script src="static/miniapp-search.js?v=search-filters-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

@@ -1,0 +1,145 @@
+"""Поиск источников без запуска отбора людей."""
+import asyncio
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+
+from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.contacts import SearchRequest
+
+from parsing.smart.textproc import lemmas
+
+log = logging.getLogger(__name__)
+
+
+def fresh_enough(date, hours, now=None):
+    if not hours:
+        return True
+    if date is None:
+        return False
+    if date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
+    return date >= (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+
+
+def phrases(search):
+    cfg = search["filters"]
+    raw = cfg.get("keywords") or search.get("project", "")
+    return list(dict.fromkeys(p.strip()[:100] for p in re.split(r"[,;\n·]+", raw) if p.strip()))[:5]
+
+
+def words(text):
+    return set(lemmas(re.sub(r"[_@]", " ", text.casefold())))
+
+
+async def collect(client, search, items, youtube):
+    cfg = search["filters"]
+    groups = search["kind"] == "groups"
+    queries = phrases(search)
+    if not queries:
+        return
+    city = (cfg.get("city") or "").strip() if groups else ""
+    required = [words(q) for q in queries]
+    city_terms = words(city)
+    candidates = {}
+    misses = {"topic": 0, "city": 0, "size": 0, "activity": 0, "spam": 0, "comments": 0, "access": 0}
+    search_errors = 0
+
+    def add(ent):
+        name = (getattr(ent, "username", None) or "").lower()
+        if not re.fullmatch(r"[a-z0-9_]{4,32}", name):
+            return
+        if not getattr(ent, "megagroup" if groups else "broadcast", False):
+            return
+        if search.get("project_kind") == "channel" and name == search.get("project", "").lower().lstrip("@"):
+            return
+        candidates.setdefault(ent.id, (name, ent))
+
+    for q in queries:
+        try:
+            result = await client(SearchRequest(q=f"{q} {city}".strip()[:100], limit=20))
+            for ent in result.chats:
+                add(ent)
+        except FloodWaitError:
+            raise
+        except (RPCError, OSError) as exc:
+            search_errors += 1
+            log.warning("[search-sources] Telegram: %s", type(exc).__name__)
+
+    async def inspect(entries):
+        for name, ent in entries:
+            if len(items) >= 30:
+                return
+            try:
+                title = getattr(ent, "title", "") or name
+                about = getattr(ent, "about", "") or ""
+                members = getattr(ent, "participants_count", None)
+                metadata = words(f"{title} {name} {about}")
+                topic_ok = any(term and term <= metadata for term in required)
+                if members is None or not topic_ok or not city_terms <= metadata or not groups:
+                    full = (await client(GetFullChannelRequest(ent))).full_chat
+                    about = getattr(full, "about", "") or about
+                    members = getattr(full, "participants_count", None) or members
+                    metadata = words(f"{title} {name} {about}")
+                    topic_ok = any(term and term <= metadata for term in required)
+                if city and not city_terms <= metadata:
+                    misses["city"] += 1
+                    continue
+                if groups and not topic_ok:
+                    misses["topic"] += 1
+                    continue
+                minimum = cfg.get("min_members", 0)
+                if minimum and (members is None or members < minimum):
+                    misses["size"] += 1
+                    continue
+                recent = [m for m in await client.get_messages(ent, limit=12 if groups else 8)
+                          if getattr(m, "date", None) and not getattr(m, "action", None)]
+                newest = max((m.date for m in recent), default=None)
+                if not fresh_enough(newest, cfg.get("source_days", 0) * 24):
+                    misses["activity"] += 1
+                    continue
+                texts = [" ".join((getattr(m, "message", "") or "").lower().split()) for m in recent]
+                if groups and len(texts) >= 8 and max((texts.count(t) for t in texts if t), default=0) >= len(texts) * .75:
+                    misses["spam"] += 1
+                    continue
+                if not topic_ok and not any(term and term <= words(text) for term in required for text in texts):
+                    misses["topic"] += 1
+                    continue
+                comments = not groups and any(getattr(getattr(m, "replies", None), "comments", False) for m in recent)
+                if cfg.get("comments_only") and not groups and not comments:
+                    misses["comments"] += 1
+                    continue
+                items[name] = {"name": title, "url": f"https://t.me/{name}", "members": members,
+                               "last_activity": newest.isoformat() if newest else None,
+                               **({"comments": comments} if not groups else {})}
+            except FloodWaitError:
+                raise
+            except (RPCError, ValueError, OSError):
+                misses["access"] += 1
+
+    await inspect(list(candidates.values())[:36])
+    yt_error = False
+    if not groups:
+        previous = set(candidates)
+        try:
+            async with asyncio.timeout(32):
+                names = await youtube(queries[:3])
+        except (TimeoutError, OSError):
+            names = []
+            yt_error = True
+            log.warning("[search-sources] YouTube недоступен, сохраняем выдачу Telegram")
+        for name in names[:16]:
+            if any(entry[0] == name.lower() for entry in candidates.values()):
+                continue
+            try:
+                add(await client.get_entity(name))
+            except FloodWaitError:
+                raise
+            except (RPCError, ValueError, OSError):
+                misses["access"] += 1
+        await inspect([entry for key, entry in candidates.items() if key not in previous])
+    log.info("[search-sources] %s: запросы=%s кандидаты=%s выдано=%s отсеяно=%s ошибок Telegram=%s",
+             search["kind"], len(queries), len(candidates), len(items), misses, search_errors)
+    if search_errors == len(queries) and not items and (groups or yt_error):
+        raise RuntimeError("Поиск источников недоступен")

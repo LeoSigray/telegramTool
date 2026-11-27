@@ -532,7 +532,7 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) ->
                         entry["conversation_id"] = threads.get(identity)
                     feed[kind].append(entry)
                 else:
-                    feed[kind].append({k: item[k] for k in ("name", "url", "members") if k in item})
+                    feed[kind].append({k: item[k] for k in ("name", "url", "members", "last_activity", "comments") if k in item})
     return feed
 
 

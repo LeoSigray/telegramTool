@@ -32,6 +32,7 @@ from parsing.smart.run import ChannelProfileUnavailable, run_smart_parse
 from parsing.smart.settings import OUT_DIR, Params
 from .client_pool import pool
 from .miniapp_features import search_flow
+from .miniapp_sources import collect as collect_sources, fresh_enough
 
 log = logging.getLogger(__name__)
 
@@ -183,10 +184,6 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
             params.languages = filters["language"]
             if filters["requests_only"]:
                 params.warm = False
-            if search["kind"] == "groups":
-                params.min_members_group = filters["min_members"]
-            elif search["kind"] == "channels":
-                params.min_members_channel = filters["min_members"]
             params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
 
         def on_found(people: list) -> None:
@@ -200,13 +197,8 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
         log.info("[miniapp-parse] ищем %d чел.: %s %r через %s (покупатель %s)",
                  need - got, user.get("channel_kind"), params.topic or params.channel, name, tg)
         try:
-            options = {}
-            if search and search["kind"] != "people":
-                options["on_sources"] = lambda sources: _collect_sources(sources, search, items)
-            await run_smart_parse(params, client=client, echo=False,
-                                  on_found=on_found if not options else None,
-                                  on_people=on_found if not options else None,
-                                  handle_signals=False, **options)
+            await run_smart_parse(params, client=client, echo=False, on_found=on_found, on_people=on_found,
+                                  handle_signals=False)
             completed = True
         except asyncio.CancelledError:
             raise
@@ -237,8 +229,11 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
 def _collect_people(people: list, search: dict, items: dict, limit: int) -> None:
     filters = search["filters"]
     matched = [person for person in people if
+               fresh_enough(person.msg.date, filters.get("freshness_hours", 0)) and
                (not filters["requests_only"] or person.kind == "hot")
                and person.chats_member + person.chats_active >= filters["min_chats"]]
+    if len(matched) != len(people):
+        log.info("[miniapp-parse] поиск %s: фильтры людей отсеяли %s из %s", search["id"], len(people)-len(matched), len(people))
     leads = _to_leads(matched)
     contacted = an.already_contacted([lead["username"].lower() for lead in leads]) if leads else set()
     for lead in leads:
@@ -250,16 +245,58 @@ def _collect_people(people: list, search: dict, items: dict, limit: int) -> None
         items.setdefault(username, {**lead, "username": username})
 
 
-def _collect_sources(sources: list, search: dict, items: dict) -> None:
-    kind = "group" if search["kind"] == "groups" else "channel"
-    for source in sources:
-        if (source.kind == kind and source.status == "selected" and re.fullmatch(r"[A-Za-z0-9_]{4,32}", source.username or "")
-                and source.members >= search["filters"]["min_members"]):
-            items[source.username.lower()] = {
-                "name": source.title or source.username, "url": source.link(), "members": source.members,
-            }
-        if len(items) >= 30:
-            break
+async def _find_sources(user, search, items):
+    from parsing.smart.profile import Profile
+    from parsing.smart.runlog import RunLog
+    from parsing.smart.store import Store
+    from parsing.smart.youtube import YouTubeFinder
+
+    params = _params(user)
+    cfg = dict(search["filters"])
+    params.languages = cfg.get("language", "ru")
+    profile = Profile.load(params.profile_path()) if os.path.isfile(params.profile_path()) else None
+    if profile and not cfg.get("keywords") and profile.topic_terms:
+        cfg["keywords"] = ", ".join(profile.topic_terms[:5])
+    if search["kind"] == "groups" and not cfg.get("city") and user["channel_kind"] == "topic":
+        if profile and profile.geo:
+            cfg["city"] = profile.geo
+        elif "·" in user["channel"]:
+            cfg["city"] = user["channel"].rsplit("·", 1)[1].strip()
+    search = {**search, "filters": cfg}
+    log_path = os.path.join(OUT_DIR, f"mini-search-{search['id']}.log")
+    run_log = RunLog(log_path, echo=False)
+    source_store = None
+    tried = set()
+
+    async def youtube(queries):
+        nonlocal source_store
+        if source_store is None:
+            source_store = Store(params.db_path)
+        finder = YouTubeFinder(source_store, params, run_log)
+        result = await finder.run(queries)
+        if finder.blocked and not result:
+            raise OSError("YouTube недоступен")
+        return result
+
+    try:
+        for _ in range(ACCOUNT_TRIES):
+            picked = _client(tried)
+            if picked is None:
+                break
+            name, client = picked
+            tried.add(name)
+            store.state_set(f"parse_used:{name}", str(time.time()))
+            try:
+                await collect_sources(client, search, items, youtube)
+                return
+            except FloodWaitError as error:
+                _mark_flood(name, error.seconds)
+        if not items:
+            raise RuntimeError("Нет доступного аккаунта для поиска источников")
+    finally:
+        if source_store is not None:
+            source_store.close()
+        run_log.close()
 
 
 async def _run_search(search: dict) -> None:
@@ -267,6 +304,10 @@ async def _run_search(search: dict) -> None:
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
         async with asyncio.timeout(MAX_MINUTES * 60 / search["filters"].get("budget_parts", 1)):
+            if search["kind"] != "people":
+                await _find_sources(user, search, items)
+                store.finish_search(search["id"], list(items.values()))
+                return
             try:
                 await find_people(user, MAX_BATCH, search=search, items=items)
             except ChannelProfileUnavailable:

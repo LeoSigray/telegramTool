@@ -334,6 +334,10 @@ class SearchIn(BaseModel):
     min_members: int = Field(default=100, ge=0, le=500_000)
     min_chats: int = Field(default=0, ge=0, le=12)
     requests_only: bool = False
+    freshness_hours: int = Field(default=0, ge=0, le=2160)
+    source_days: int = Field(default=0, ge=0, le=90)
+    city: str = Field(default="", max_length=80)
+    comments_only: bool = False
 
 
 class SearchBatchIn(BaseModel):

@@ -1,0 +1,42 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock
+
+from api.miniapp_sources import collect, fresh_enough
+
+
+class SourceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groups_never_use_youtube_and_enforce_city_and_activity(self):
+        now = datetime.now(timezone.utc)
+        entities = [N(id=1, username='mos_beauty', title='Маникюр Москва', megagroup=True, participants_count=25),
+                    N(id=2, username='spb_beauty', title='Маникюр Петербург', megagroup=True, participants_count=200),
+                    N(id=3, username='old_beauty', title='Маникюр Москва', megagroup=True, participants_count=100)]
+        client = AsyncMock()
+        client.side_effect = [N(chats=entities), N(full_chat=N(about="",participants_count=200))]
+        client.get_messages.side_effect = lambda ent, **_: [N(date=now-timedelta(days=30 if ent.id==3 else 1), action=None, message='Есть вопрос')]
+        yt = AsyncMock(side_effect=AssertionError('YouTube запрещён для чатов'))
+        items = {}
+        await collect(client, {'kind':'groups','project':'маникюр','filters':{'keywords':'маникюр','city':'Москва','source_days':7}}, items, yt)
+        self.assertEqual(list(items), ['mos_beauty'])
+        yt.assert_not_awaited()
+
+    async def test_channels_merge_sources_and_apply_comments_and_minimum(self):
+        now = datetime.now(timezone.utc)
+        ent = N(id=10, username='design_one', title='Дизайн', broadcast=True, participants_count=100)
+        other = N(id=11, username='design_two', title='Дизайн', broadcast=True, participants_count=100)
+        client = AsyncMock()
+        client.side_effect = [N(chats=[ent]), N(full_chat=N(about='',participants_count=100)), N(full_chat=N(about='',participants_count=100))]
+        client.get_entity.return_value = other
+        client.get_messages.side_effect = lambda ch, **_: [N(date=now,action=None,message='Дизайн',replies=N(comments=ch.id==11))]
+        yt = AsyncMock(return_value=['design_one','design_two'])
+        items={}
+        await collect(client, {'kind':'channels','project':'дизайн','filters':{'min_members':50,'source_days':7,'comments_only':True}}, items,yt)
+        self.assertEqual(list(items),['design_two'])
+        yt.assert_awaited_once()
+
+    def test_freshness_is_strict(self):
+        now=datetime.now(timezone.utc)
+        self.assertTrue(fresh_enough(now-timedelta(hours=24),24,now))
+        self.assertFalse(fresh_enough(now-timedelta(hours=24,seconds=1),24,now))
+        self.assertFalse(fresh_enough(None,24,now))
