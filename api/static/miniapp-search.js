@@ -20,6 +20,9 @@ const SearchFlow = (() => {
   let detailsFrom = "collections";
   let submitting = false;
   let settings;
+  let feedKind = "people";
+  let feedEpoch = 0;
+  const feedLabels = {people: "Люди", groups: "Чаты", channels: "Каналы"};
 
   function key(name) { return "mini-search:" + S.me.user.id + ":" + name; }
   function remember(name, value) {
@@ -55,7 +58,8 @@ const SearchFlow = (() => {
     const area = $("searchFlowScreen");
     area.innerHTML = `<div class="search-stack"><header class="search-heading">${backButton ?
       `<button id="searchBack" class="backbtn" type="button" aria-label="Назад">${ICON.back}</button>` : ""}
-      <h1 class="title">${esc(title)}</h1></header>${body}</div>`;
+      <h1 class="title">${esc(title)}</h1>${!backButton && step === "collections" ?
+        '<button type="button" class="btn soft search-history-link" id="searchHistory">История</button>' : ""}</header>${body}</div>`;
     area.scrollTop = 0;
     if ($("searchBack")) $("searchBack").onclick = back;
     syncBack();
@@ -71,7 +75,7 @@ const SearchFlow = (() => {
     open("intro");
     display("Как это работает", `<div class="card" style="padding:18px">
       <b>Укажите канал или нишу</b><p class="note">Мы изучим тему и поможем найти аудиторию.</p>
-      <b>Запустите бесплатный поиск</b><p class="note">Результаты сохранятся в «Подборках».</p>
+      <b>Запустите бесплатный поиск</b><p class="note">Результаты сохранятся в «Результатах».</p>
       <b>Напишите выбранному человеку</b><p class="note">${S.me.search_flow.free ?
         "Сообщения сейчас бесплатны." : "На первое сообщение расходуется одно оплаченное сообщение."}</p>
       </div>${button("introNext", "Продолжить")}${button("introSkip", "Пропустить", "soft")}`, false);
@@ -211,23 +215,75 @@ const SearchFlow = (() => {
 
   async function collections() {
     step = "collections";
-    display("Подборки", '<p class="note">Загружаем историю…</p>', false);
+    const epoch = ++feedEpoch;
+    const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch;
+    function paint(body) {
+      display("Результаты", body, false);
+      $("searchHistory").onclick = historyScreen;
+    }
+    paint('<p class="note">Загружаем результаты…</p>');
+    try {
+      const feed = await api("search-feed");
+      if (!active()) return;
+      function render() {
+        const rows = feed[feedKind] || [];
+        const channel = S.me.channel;
+        const title = channel?.kind === "channel" ? "@" + channel.handle : channel?.handle;
+        const tabs = Object.entries(feedLabels).map(([kind, label]) => `
+          <button type="button" data-feed-kind="${kind}" class="${kind === feedKind ? "on" : ""}"
+            aria-pressed="${kind === feedKind}">${label} ${fmt((feed[kind] || []).length)}</button>`).join("");
+        const cards = rows.map((item, idx) => {
+          const people = feedKind === "people";
+          const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
+          return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
+            <div class="grow"><b>${esc(item.name)}</b>${people ? "" : `<small>${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}
+              ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small>`}</div>
+            ${people ? `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>` : ""}</article>`;
+        }).join("");
+        paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
+          <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
+          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>${button("searchFromEmpty", "Перейти к поиску", "soft")}`}`);
+        if ($("searchFromEmpty")) $("searchFromEmpty").onclick = () => showTab("home");
+        const area = $("searchFlowScreen");
+        area.querySelectorAll("[data-feed-kind]").forEach(el => el.onclick = () => {
+          feedKind = el.dataset.feedKind; render();
+          area.querySelector(`[data-feed-kind="${feedKind}"]`)?.focus({preventScroll:true});
+        });
+        area.querySelectorAll("[data-feed-recipient]").forEach(el => el.onclick = () => {
+          const item = rows[Number(el.dataset.feedRecipient)];
+          compose(item.search_id, item);
+        });
+      }
+      render();
+    } catch (error) {
+      if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>${button("retrySearchFeed", "Повторить", "soft")}`);
+      if (active()) $("retrySearchFeed").onclick = collections;
+    }
+  }
+
+  async function historyScreen() {
+    step = "history";
+    const epoch = ++feedEpoch;
+    const active = () => S.tab === "collections" && step === "history" && epoch === feedEpoch;
+    function paint(body) {
+      display("История поисков", `${button("searchHistoryBack", "К результатам", "soft")}${body}`, false);
+      $("searchHistoryBack").onclick = collections;
+    }
+    paint('<p class="note">Загружаем историю…</p>');
     try {
       const searches = await api("searches");
-      if (S.tab !== "collections") return;
-      display("Подборки", searches.length ? searches.map(row =>
+      if (!active()) return;
+      paint(searches.length ? searches.map(row =>
         `<button type="button" class="card search-card" data-search-id="${row.id}">
           <span class="ava">${row.kind === "people" ? ICON.msg : ICON.inbox}</span>
           <span class="grow"><b>${modes[row.kind].title}</b><small>${esc(row.project_kind === "channel" ? "@" + row.project : row.project)}</small>
           <small>${status(row)} · ${esc(when(row.created_at))}</small></span>${ICON.chev}
-        </button>`).join("") : `<div class="card empty"><b>Пока нет подборок</b>Результаты сохранятся здесь после поиска.</div>
-        ${button("searchFromEmpty", "Перейти к поиску", "soft")}`, false);
-      if ($("searchFromEmpty")) $("searchFromEmpty").onclick = () => showTab("home");
+        </button>`).join("") : '<div class="card empty"><b>Пока нет запусков</b>Здесь будет история поиска.</div>');
       $("searchFlowScreen").querySelectorAll("[data-search-id]").forEach(el => {
-        el.onclick = () => details(Number(el.dataset.searchId), "collections");
+        el.onclick = () => details(Number(el.dataset.searchId), "history");
       });
     } catch (error) {
-      if (S.tab === "collections") display("Подборки", `<p class="err">${esc(error.message)}</p>`, false);
+      if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>`);
     }
   }
 
@@ -242,8 +298,8 @@ const SearchFlow = (() => {
         const result = await api("searches/" + id);
         if (!active()) return;
         if (result.status === "running" || result.status === "queued") {
-          display(modes[result.kind].result, `<div class="card empty"><b>${status(result)}</b>Можно закрыть экран. Поиск появится в «Подборках».</div>
-            ${button("pendingCollections", "Открыть подборки", "soft")}`);
+          display(modes[result.kind].result, `<div class="card empty"><b>${status(result)}</b>Можно закрыть экран. Поиск появится в «Результатах».</div>
+            ${button("pendingCollections", "К результатам", "soft")}`);
           $("pendingCollections").onclick = () => showTab("collections");
           setTimeout(() => { if (active()) refresh(); }, 2300);
           return;
@@ -310,11 +366,12 @@ const SearchFlow = (() => {
 
   function canGoBack() { return S.tab === "search"; }
   function activeTab() {
-    if (step === "details") return detailsFrom;
+    if (step === "details") return detailsFrom === "history" ? "collections" : detailsFrom;
     return step === "project" ? projectFrom : "home";
   }
   function back() {
     if (step === "filters") options();
+    else if (step === "details" && detailsFrom === "history") { showTab("collections"); historyScreen(); }
     else if (step === "details") showTab(detailsFrom);
     else if (step === "project") showTab(projectFrom);
     else showTab("home");

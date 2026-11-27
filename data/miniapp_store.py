@@ -456,6 +456,33 @@ def get_search(tg_id: int, search_id: int) -> dict | None:
         return _search_record(row) if row else None
 
 
+def search_feed(tg_id: int) -> dict:
+    """Лента текущего проекта: повторный прогон не дублирует карточки."""
+    feed = {kind: [] for kind in ("people", "groups", "channels")}
+    seen = {kind: set() for kind in feed}
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT s.id,s.kind,s.items FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
+            " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
+            " AND s.status='done' ORDER BY s.id DESC LIMIT 100", (tg_id,),
+        )
+        for row in rows:
+            kind = row["kind"]
+            if kind not in feed:
+                continue
+            for idx, item in enumerate(json.loads(row["items"])):
+                identity = item.get("username" if kind == "people" else "url", "").strip().casefold()
+                if not identity or identity in seen[kind]:
+                    continue
+                seen[kind].add(identity)
+                if kind == "people":
+                    feed[kind].append({"search_id": row["id"], "id": idx,
+                                       "name": item.get("name") or "Пользователь Telegram"})
+                else:
+                    feed[kind].append({k: item[k] for k in ("name", "url", "members") if k in item})
+    return feed
+
+
 def claim_search() -> dict | None:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")

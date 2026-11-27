@@ -361,6 +361,11 @@ def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
     return {"id": search_id}
 
 
+@router.get("/api/search-feed", dependencies=[Depends(require_search_flow)])
+def search_feed(user: dict = Depends(current_user)) -> dict:
+    return store.search_feed(user["tg_id"])
+
+
 @router.get("/api/searches/{search_id}", dependencies=[Depends(require_search_flow)])
 def search_results(search_id: int, user: dict = Depends(current_user)) -> dict:
     search = _owned_search(user["tg_id"], search_id)

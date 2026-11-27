@@ -325,6 +325,11 @@ textarea:focus{border-color:var(--blue)}
 .search-stack{display:grid;gap:14px;max-width:550px;margin:0 auto}
 .search-heading{display:flex;align-items:center;gap:8px;margin-bottom:16px}
 .search-heading .title{margin:0}
+.search-heading .search-history-link{margin-left:auto;min-height:44px;width:auto;padding:0 12px;font-size:14px}
+.search-result-types{display:flex;gap:6px}
+.search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
+.search-feed-meta{margin:0}
+.search-feed-person{width:auto;padding:0 12px;font-size:14px;min-height:44px}
 .search-option{overflow:hidden;background:var(--card);border:2px solid var(--card-b)}
 .search-option.featured{background:var(--blue-soft);border-color:#d2a323}
 :root[data-theme="dark"] .search-option.featured{background:#17375f;border-color:#e7ba3d}
@@ -462,7 +467,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
   </button>
   <button class="tab" data-tab="collections" type="button" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
-    <span>Подборки</span>
+    <span>Результаты</span>
   </button>
   <button class="tab" data-tab="chats" type="button" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>
@@ -498,7 +503,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js"></script>
+<script src="static/miniapp-search.js?v=results-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
