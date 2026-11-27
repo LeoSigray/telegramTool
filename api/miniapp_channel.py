@@ -16,6 +16,7 @@ import logging
 import re
 
 from telethon.errors import FloodWaitError, UsernameInvalidError, UsernameNotOccupiedError
+from . import service_status
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.types import Channel
 
@@ -234,7 +235,7 @@ async def make_text(p: dict) -> str:
     return _fallback_text(p)
 
 
-async def _build(tg_id: int, kind: str, value: str, strict: bool) -> None:
+async def _build(tg_id: int, kind: str, value: str, strict: bool, brief: str = "") -> None:
     try:
         if kind == "channel":
             try:
@@ -247,6 +248,8 @@ async def _build(tg_id: int, kind: str, value: str, strict: bool) -> None:
                 profile = _topic_profile(value)
         else:
             profile = _topic_profile(value)
+        if brief and profile["kind"] == "channel":
+            profile["about"] = "\n".join(part for part in (profile["about"], brief) if part)
         text = await make_text(profile)
         await asyncio.to_thread(store.set_channel_ready, tg_id, text)
         log.info("[miniapp] подключено: %s %r (покупатель %s)", profile["kind"], value[:60], tg_id)
@@ -254,11 +257,12 @@ async def _build(tg_id: int, kind: str, value: str, strict: bool) -> None:
         await asyncio.to_thread(store.set_channel_failed, tg_id, str(e))
     except Exception:  # noqa: BLE001
         log.exception("[miniapp] не удалось подключить %r", value[:60])
+        service_status.report_fault("channel")
         await asyncio.to_thread(store.set_channel_failed, tg_id,
-                                "Не получилось прочитать канал. Попробуйте ещё раз")
+                                service_status.MESSAGE)
 
 
-def start_build(tg_id: int, raw: str, *, kind: str | None = None) -> tuple[str, str]:
+def start_build(tg_id: int, raw: str, *, kind: str | None = None, brief: str = "") -> tuple[str, str]:
     """Запоминает, что продвигает покупатель, и в фоне пишет текст. Возвращает (вид, значение).
 
     kind задан при возобновлении после перезапуска: raw уже разобран и хранится в базе."""
@@ -269,8 +273,8 @@ def start_build(tg_id: int, raw: str, *, kind: str | None = None) -> tuple[str, 
     old = _tasks.get(tg_id)
     if old is not None and not old.done():
         raise ChannelError("Уже читаем, подождите немного")
-    store.set_channel_building(tg_id, value, kind)
-    task = asyncio.create_task(_build(tg_id, kind, value, strict))
+    store.set_channel_building(tg_id, value, kind, brief)
+    task = asyncio.create_task(_build(tg_id, kind, value, strict, brief) if brief else _build(tg_id, kind, value, strict))
     _tasks[tg_id] = task
     task.add_done_callback(lambda t, k=tg_id: _tasks.pop(k, None) if _tasks.get(k) is t else None)
     return kind, value
@@ -281,8 +285,9 @@ def resume_pending() -> int:
     n = 0
     for u in store.building_channels():
         try:
-            start_build(u["tg_id"], u["channel"], kind=u.get("channel_kind") or "channel")
+            start_build(u["tg_id"], u["channel"], kind=u.get("channel_kind") or "channel",
+                        brief=u.get("channel_brief") or "")
             n += 1
         except ChannelError:
-            store.set_channel_failed(u["tg_id"], "Не получилось прочитать канал. Попробуйте ещё раз")
+            store.set_channel_failed(u["tg_id"], service_status.MESSAGE)
     return n

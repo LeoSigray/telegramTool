@@ -36,6 +36,7 @@ from data import inbox
 from data import miniapp_store as store
 from optimizer import health
 from .client_pool import pool
+from . import avatar_branding
 from .dm_runner import _resolve
 
 log = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def _next_lead(tg_id: int) -> dict | None:
 
 # ── аккаунты ────────────────────────────────────────────────────────────────
 
-def _pick_account(skip: set | None = None) -> str | None:
+def _pick_account(skip: set | None = None, customer: int | None = None) -> str | None:
     """Свободный аккаунт: в строю, не отдыхает, в пределах суток и выдержал паузу после прошлой отправки.
 
     skip — аккаунты, которые уже не нашли этого человека: предлагать им его снова
@@ -79,13 +80,16 @@ def _pick_account(skip: set | None = None) -> str | None:
     for name in pool.list_active():
         if name in skip or not health.is_available(name):
             continue
+        if avatar_branding.enabled() and not avatar_branding.can_use(name):
+            continue
         used = an.sends_last_hours(name, 24)
         if used >= cfg.DM_DAILY_LIMIT_PER_ACCOUNT:
             continue
         if now - _last_used.get(name, 0.0) < TAP_GAP_SEC:
             continue
-        ready.append((_last_used.get(name, 0.0), used, name))
-    return min(ready)[2] if ready else None
+        affinity = 0 if customer is not None and avatar_branding.enabled() and avatar_branding.matches(name, customer) else 1
+        ready.append((affinity, _last_used.get(name, 0.0), used, name))
+    return min(ready)[3] if ready else None
 
 
 def _display(entity) -> str | None:
@@ -119,6 +123,8 @@ async def _send_one(account: str, client, lead: dict, text: str, job_id: str) ->
             return "retry_account"
         return "not_found"
     _resolve_fails[account] = 0             # нашёл человека — значит видит людей
+    if lead.get("strict_identity") and lead.get("user_id") != getattr(entity, "id", None):
+        return "bad_target"
     try:
         sent = await client.send_message(entity, text)
     except FloodWaitError as e:
@@ -156,14 +162,23 @@ async def _process(tap: dict) -> bool:
     """Обрабатывает одно нажатие. True — аккаунтов нет, подождать и вернуться к очереди."""
     tid, tg = tap["id"], tap["tg_id"]
     user = store.get_user(tg)
-    text = ((user or {}).get("offer_text") or "").strip()
-    if not user or user.get("channel_status") != "ready" or not text:
+    selected_id = tap.get("selected_lead_id")
+    text = (tap.get("message_text") or (user or {}).get("offer_text") or "").strip()
+    if not user or not text or (not selected_id and user.get("channel_status") != "ready"):
         store.finish_tap(tid, status="failed", error="не подключён канал")
         return False
     job_id = store.ensure_stream(tg)
     tried: set = set()
-    for _ in range(MAX_TARGET_TRIES):
-        lead = await asyncio.to_thread(_next_lead, tg)
+    for _ in range(1 if selected_id else MAX_TARGET_TRIES):
+        if selected_id:
+            lead = store.selected_lead(tg, selected_id)
+            if lead and (not lead.get("user_id") or lead["username"] in an.already_contacted([lead["username"]])
+                         or an.is_suppressed(lead["username"])):
+                lead = None
+            if lead:
+                lead["strict_identity"] = True
+        else:
+            lead = await asyncio.to_thread(_next_lead, tg)
         if lead is None:
             store.finish_tap(tid, status="failed", error="некому отправить")
             return False
@@ -173,7 +188,7 @@ async def _process(tap: dict) -> bool:
         # привязана к нему, и отвечать с другого — рвать контекст для собеседника.
         res, account = "retry_account", None
         for _ in range(MAX_ACCOUNT_TRIES):
-            account = _pick_account(skip=tried)
+            account = _pick_account(skip=tried, customer=tg)
             if account is None:
                 # Человек найден, а отправить им некем: весь пул отдыхает или выбрал лимит.
                 # Помечаем застрявшим — только такому нажатию покупатель увидит «Отменить».
@@ -183,7 +198,14 @@ async def _process(tap: dict) -> bool:
             if client is None:
                 tried.add(account)
                 continue
-            res = await _send_one(account, client, lead, text, job_id)
+            try:
+                async with avatar_branding.lock(account):
+                    await avatar_branding.prepare(account, client, user)
+                    res = await _send_one(account, client, lead, text, job_id)
+            except avatar_branding.AvatarUnavailable:
+                tried.add(account)
+                res = "retry_account"
+                continue
             if res != "not_found":
                 break
             tried.add(account)          # этот не нашёл — пусть попробует следующий
@@ -191,7 +213,8 @@ async def _process(tap: dict) -> bool:
             # Аккаунты сбоили, но пул не пуст: пробуем снова, человека не тревожим.
             store.release_tap(tid)
             return True
-        store.mark_lead(lead["id"], "sent" if res == "sent" else "failed")
+        if not selected_id:
+            store.mark_lead(lead["id"], "sent" if res == "sent" else "failed")
         if res == "sent":
             store.finish_tap(tid, status="sent", target="@" + lead["username"], account=account)
             return False
@@ -218,6 +241,7 @@ async def worker_loop() -> None:
             # «нет свободного аккаунта»: покупатель видел непонятную ошибку и возврат, которого
             # не просил. Теперь ожидание не истекает — сообщение честно висит «в пути», а забрать
             # попытку человек может сам кнопкой отмены. Так он понимает, что происходит.
+            await avatar_branding.cleanup_idle(pool.clients)
             tap = store.claim_next_tap()
             if tap is None:
                 await asyncio.sleep(1.0)
@@ -228,4 +252,6 @@ async def worker_loop() -> None:
             raise
         except Exception:  # noqa: BLE001
             log.exception("[miniapp] сбой воркера нажатий")
+            from . import service_status
+            service_status.report_fault("sender")
             await asyncio.sleep(3.0)

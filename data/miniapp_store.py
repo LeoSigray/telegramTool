@@ -109,6 +109,21 @@ def init_store() -> None:
             CREATE INDEX IF NOT EXISTS ix_mini_taps_user ON mini_taps(tg_id, status);
             CREATE INDEX IF NOT EXISTS ix_mini_taps_queue ON mini_taps(status, id);
 
+            CREATE TABLE IF NOT EXISTS mini_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tg_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                project TEXT NOT NULL,
+                project_kind TEXT NOT NULL,
+                filters TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                items TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_mini_searches_user ON mini_searches(tg_id, id DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_mini_searches_active ON mini_searches(tg_id)
+                WHERE status IN ('queued','running');
+
             -- чат поддержки: покупатель пишет «поддержке», отвечает оператор через бота
             CREATE TABLE IF NOT EXISTS mini_support (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,8 +189,19 @@ def init_store() -> None:
         # Человек найден, но отправить некем: отмечаем момент, когда воркер уткнулся в пустой пул.
         # Только в этом случае покупателю предлагается забрать попытку — обычный поиск человека
         # идёт как шёл, без кнопок, иначе мы бы дёргали его на каждом нажатии.
-        if "stalled_at" not in {r["name"] for r in c.execute("PRAGMA table_info(mini_taps)")}:
+        have_taps = {r["name"] for r in c.execute("PRAGMA table_info(mini_taps)")}
+        if "stalled_at" not in have_taps:
             c.execute("ALTER TABLE mini_taps ADD COLUMN stalled_at TEXT")
+        if "selected_lead_id" not in have_taps:
+            c.execute("ALTER TABLE mini_taps ADD COLUMN selected_lead_id INTEGER")
+        if "message_text" not in have_taps:
+            c.execute("ALTER TABLE mini_taps ADD COLUMN message_text TEXT")
+        if "balance_debit" not in have_taps:
+            c.execute("ALTER TABLE mini_taps ADD COLUMN balance_debit INTEGER NOT NULL DEFAULT 1")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ix_mini_taps_selected ON mini_taps(selected_lead_id)"
+                  " WHERE status IN ('queued','sending','sent') AND selected_lead_id IS NOT NULL")
+        if "channel_brief" not in have:
+            c.execute("ALTER TABLE mini_users ADD COLUMN channel_brief TEXT")
         # Отметка на лиде нужна, чтобы второй и третий ответ того же человека не считались
         # новым откликом: иначе один разговорчивый лид выглядел бы как трое заинтересованных.
         have_l = {r["name"] for r in c.execute("PRAGMA table_info(mini_leads)")}
@@ -245,13 +271,13 @@ def credit(tg_id: int, n: int) -> None:
 #  Канал покупателя и текст рассылки
 # ──────────────────────────────────────────────────────────────────────────
 
-def set_channel_building(tg_id: int, channel: str, kind: str = "channel") -> None:
+def set_channel_building(tg_id: int, channel: str, kind: str = "channel", brief: str = "") -> None:
     """channel — имя канала (kind 'channel') либо описание продукта или ниши (kind 'topic')."""
     with _conn() as c:
         same = c.execute("SELECT 1 FROM mini_users WHERE tg_id=? AND channel=? AND channel_kind=?",
                          (tg_id, channel, kind)).fetchone() is not None
         c.execute("UPDATE mini_users SET channel=?, channel_kind=?, channel_status='building',"
-                  " channel_error=NULL, offer_text=NULL WHERE tg_id=?", (channel, kind, tg_id))
+                  " channel_error=NULL, offer_text=NULL, channel_brief=? WHERE tg_id=?", (channel, kind, brief, tg_id))
         if not same:    # другой канал или ниша: прежние клиенты и поиск не подходят
             c.execute("DELETE FROM mini_leads WHERE tg_id=? AND status='new'", (tg_id,))
             c.execute("UPDATE mini_users SET parse_status=NULL, parse_runs=0, parse_finished_at=NULL WHERE tg_id=?",
@@ -284,7 +310,7 @@ def building_channels() -> list[dict]:
     """
     with _conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT tg_id, channel, channel_kind FROM mini_users"
+            "SELECT tg_id, channel, channel_kind, channel_brief FROM mini_users"
             " WHERE channel IS NOT NULL AND (channel_status='building' OR channel_status IS NULL)")]
 
 
@@ -299,9 +325,9 @@ def next_search() -> int | None:
     with _conn() as c:
         row = c.execute(
             "SELECT u.tg_id FROM mini_users u WHERE u.channel_status='ready'"
-            " AND (SELECT COUNT(*) FROM mini_taps t WHERE t.tg_id=u.tg_id AND t.status='queued')"
+            " AND (SELECT COUNT(*) FROM mini_taps t WHERE t.tg_id=u.tg_id AND t.status='queued' AND t.selected_lead_id IS NULL)"
             "   > (SELECT COUNT(*) FROM mini_leads l WHERE l.tg_id=u.tg_id AND l.status='new')"
-            " ORDER BY (SELECT MIN(t.id) FROM mini_taps t WHERE t.tg_id=u.tg_id AND t.status='queued')"
+            " ORDER BY (SELECT MIN(t.id) FROM mini_taps t WHERE t.tg_id=u.tg_id AND t.status='queued' AND t.selected_lead_id IS NULL)"
             " LIMIT 1").fetchone()
         return int(row["tg_id"]) if row else None
 
@@ -331,7 +357,7 @@ def search_need(tg_id: int) -> int:
     """Сколько людей ещё надо найти: ждущих нажатий минус уже найденные и не тронутые."""
     with _conn() as c:
         row = c.execute(
-            "SELECT (SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status='queued')"
+            "SELECT (SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status='queued' AND selected_lead_id IS NULL)"
             " - (SELECT COUNT(*) FROM mini_leads WHERE tg_id=? AND status='new') n", (tg_id, tg_id)).fetchone()
         return max(0, int(row["n"]))
 
@@ -394,6 +420,131 @@ def mark_lead(lead_id: int, status: str) -> None:
         c.execute("UPDATE mini_leads SET status=? WHERE id=?", (status, lead_id))
 
 
+def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        active = c.execute("SELECT id FROM mini_searches WHERE tg_id=? AND status IN ('queued','running')",
+                           (tg_id,)).fetchone()
+        if active:
+            return active["id"]
+        user = c.execute("SELECT channel, channel_kind, channel_brief FROM mini_users"
+                         " WHERE tg_id=? AND channel_status='ready'", (tg_id,)).fetchone()
+        if not user or not user["channel"]:
+            return None
+        filters = {**filters, "brief": user["channel_brief"] or ""}
+        return c.execute(
+            "INSERT INTO mini_searches (tg_id,kind,project,project_kind,filters,created_at) VALUES (?,?,?,?,?,?)",
+            (tg_id, kind, user["channel"], user["channel_kind"] or "channel",
+             json.dumps(filters, ensure_ascii=False), _now()),
+        ).lastrowid
+
+
+def _search_record(row: sqlite3.Row) -> dict:
+    return {**dict(row), "filters": json.loads(row["filters"]), "items": json.loads(row["items"])}
+
+
+def list_searches(tg_id: int) -> list[dict]:
+    with _conn() as c:
+        return [dict(row) for row in c.execute(
+            "SELECT id,kind,project,project_kind,status,created_at,json_array_length(items) AS count"
+            " FROM mini_searches WHERE tg_id=? ORDER BY id DESC LIMIT 50", (tg_id,))]
+
+
+def get_search(tg_id: int, search_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM mini_searches WHERE id=? AND tg_id=?", (search_id, tg_id)).fetchone()
+        return _search_record(row) if row else None
+
+
+def claim_search() -> dict | None:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM mini_searches WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            return None
+        c.execute("UPDATE mini_searches SET status='running' WHERE id=?", (row["id"],))
+        return _search_record(row)
+
+
+def finish_search(search_id: int, items: list[dict] | None) -> None:
+    with _conn() as c:
+        c.execute("UPDATE mini_searches SET status=?,items=? WHERE id=? AND status='running'",
+                  ("failed" if items is None else "done", json.dumps(items or [], ensure_ascii=False), search_id))
+
+
+def recover_searches() -> None:
+    with _conn() as c:
+        c.execute("UPDATE mini_searches SET status='queued' WHERE status='running'")
+
+
+def _paid_messages(c: sqlite3.Connection, tg_id: int) -> int:
+    # У старых аккаунтов общий баланс смешивал подарки и покупки. После первой
+    # покупки считаем старые отправки платными, чтобы не выдать подарок за оплату.
+    paid, first = c.execute(
+        "SELECT COALESCE(SUM(messages),0),MIN(paid_at) FROM mini_payments WHERE tg_id=? AND status='paid'",
+        (tg_id,),
+    ).fetchone()
+    if not first:
+        return 0
+    spent = c.execute(
+        "SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND created_at>=? AND balance_debit=1"
+        " AND status IN ('queued','sending','sent')",
+        (tg_id, first),
+    ).fetchone()[0]
+    balance = c.execute("SELECT balance FROM mini_users WHERE tg_id=?", (tg_id,)).fetchone()[0]
+    return max(0, min(balance, paid - spent))
+
+
+def paid_messages(tg_id: int) -> int:
+    with _conn() as c:
+        return _paid_messages(c, tg_id)
+
+
+def enqueue_selected(tg_id: int, search_id: int, username: str, text: str, max_pending: int,
+                     *, free: bool = False) -> str:
+    """Проверяет владельца результата и ставит сообщение в очередь в одной транзакции."""
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        search = c.execute(
+            "SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND status='done'",
+            (search_id, tg_id),
+        ).fetchone()
+        item = next((item for item in json.loads(search["items"]) if item["username"] == username), None) if search else None
+        if item is None:
+            return "missing"
+        lead = c.execute("SELECT id,status FROM mini_leads WHERE tg_id=? AND username=?", (tg_id, username)).fetchone()
+        if lead and lead["status"] != "new":
+            return "duplicate"
+        pending = c.execute("SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status IN ('queued','sending')",
+                            (tg_id,)).fetchone()[0]
+        if pending >= max_pending:
+            return "busy"
+        if not free and _paid_messages(c, tg_id) < 1:
+            return "payment"
+        if lead:
+            lead_id = lead["id"]
+            c.execute("UPDATE mini_leads SET status='reserved' WHERE id=?", (lead_id,))
+        else:
+            lead_id = c.execute(
+                "INSERT INTO mini_leads (tg_id,username,user_id,name,why,status,created_at)"
+                " VALUES (?,?,?,?,?,'reserved',?)",
+                (tg_id, username, item.get("user_id"), item.get("name"), item.get("why"), _now()),
+            ).lastrowid
+        if not free:
+            c.execute("UPDATE mini_users SET balance=balance-1 WHERE tg_id=?", (tg_id,))
+        c.execute("INSERT INTO mini_taps (tg_id,selected_lead_id,message_text,created_at,balance_debit)"
+                  " VALUES (?,?,?,?,?)", (tg_id, lead_id, text, _now(), int(not free)))
+        _bump_tap_counters(c, tg_id)
+        return "queued"
+
+
+def selected_lead(tg_id: int, lead_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM mini_leads WHERE id=? AND tg_id=? AND status='reserved'",
+                        (lead_id, tg_id)).fetchone()
+        return dict(row) if row else None
+
+
 # ──────────────────────────────────────────────────────────────────────────
 #  Нажатия: одно нажатие — одно сообщение
 # ──────────────────────────────────────────────────────────────────────────
@@ -438,7 +589,7 @@ def transit(tg_id: int) -> list[dict]:
     """
     now = datetime.now(timezone.utc)
     with _conn() as c:
-        taps = c.execute("SELECT id, created_at, status, stalled_at FROM mini_taps"
+        taps = c.execute("SELECT id, created_at, status, stalled_at, selected_lead_id, message_text FROM mini_taps"
                          " WHERE tg_id=? AND status IN ('queued','sending') ORDER BY id", (tg_id,)).fetchall()
         ready = c.execute("SELECT COUNT(*) n FROM mini_leads WHERE tg_id=? AND status='new'", (tg_id,)).fetchone()["n"]
     out = []
@@ -447,7 +598,9 @@ def transit(tg_id: int) -> list[dict]:
             waited = (now - datetime.fromisoformat(t["created_at"])).total_seconds()
         except Exception:  # noqa: BLE001 — кривая дата не должна прятать карточку
             waited = 0.0
-        out.append({"id": t["id"], "at": t["created_at"], "stage": "send" if i < ready else "search",
+        out.append({"id": t["id"], "at": t["created_at"],
+                    "stage": "send" if t["selected_lead_id"] or i < ready else "search",
+                    **({"text": t["message_text"]} if t["message_text"] else {}),
                     "waiting_s": int(waited),
                     # отменять можно только застрявшее и только пока оно не пошло в Telegram
                     "can_cancel": t["status"] == "queued" and bool(t["stalled_at"])})
@@ -468,7 +621,10 @@ def cancel_tap(tap_id: int, tg_id: int) -> bool:
                         ("отменено покупателем", _now(), tap_id, tg_id))
         if not cur.rowcount:
             return False
-        c.execute("UPDATE mini_users SET balance=balance+1 WHERE tg_id=?", (tg_id,))
+        c.execute("UPDATE mini_leads SET status='new' WHERE status='reserved' AND id="
+                  "(SELECT selected_lead_id FROM mini_taps WHERE id=?)", (tap_id,))
+        c.execute("UPDATE mini_users SET balance=balance+(SELECT balance_debit FROM mini_taps WHERE id=?)"
+                  " WHERE tg_id=?", (tap_id, tg_id))
         return True
 
 
@@ -724,9 +880,11 @@ def recompute_funnel(tg_id: int | None = None) -> int:
 def claim_next_tap() -> dict | None:
     """Берёт самое старое нажатие, для которого человек уже найден, и помечает его «отправляется»."""
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
             "SELECT * FROM mini_taps t WHERE t.status='queued'"
-            " AND EXISTS (SELECT 1 FROM mini_leads l WHERE l.tg_id=t.tg_id AND l.status='new')"
+            " AND (t.selected_lead_id IS NOT NULL OR"
+            " EXISTS (SELECT 1 FROM mini_leads l WHERE l.tg_id=t.tg_id AND l.status='new'))"
             " ORDER BY t.id LIMIT 1").fetchone()
         if row is None:
             return None
@@ -756,13 +914,17 @@ def finish_tap(tap_id: int, *, status: str, target: str | None = None,
                account: str | None = None, error: str | None = None) -> dict | None:
     """Закрывает нажатие. При ошибке сообщение возвращается на баланс. Идемпотентно."""
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT * FROM mini_taps WHERE id=?", (tap_id,)).fetchone()
-        if row is None or row["status"] in ("sent", "failed"):
+        if row is None or row["status"] in ("sent", "failed", "canceled"):
             return None
         c.execute("UPDATE mini_taps SET status=?, target=?, account=?, error=?, done_at=? WHERE id=?",
                   (status, target, account, (error or "")[:300] or None, _now(), tap_id))
-        if status == "failed":
+        if status == "failed" and row["balance_debit"]:
             c.execute("UPDATE mini_users SET balance=balance+1 WHERE tg_id=?", (row["tg_id"],))
+        if row["selected_lead_id"] is not None:
+            c.execute("UPDATE mini_leads SET status=? WHERE id=? AND status='reserved'",
+                      ("sent" if status == "sent" else "failed", row["selected_lead_id"]))
         out = dict(row)
     if status == "sent":
         note_sent(out["tg_id"], out.get("created_at"))
@@ -796,7 +958,7 @@ def fail_waiting(tg_id: int, count: int, why: str) -> int:
 def newest_queued_tap(tg_id: int) -> int:
     """Номер самого нового ждущего нажатия (0 — таких нет): граница того, под что идёт текущий поиск."""
     with _conn() as c:
-        row = c.execute("SELECT COALESCE(MAX(id), 0) n FROM mini_taps WHERE tg_id=? AND status='queued'",
+        row = c.execute("SELECT COALESCE(MAX(id), 0) n FROM mini_taps WHERE tg_id=? AND status='queued' AND selected_lead_id IS NULL",
                         (tg_id,)).fetchone()
         return int(row["n"])
 
@@ -806,7 +968,7 @@ def fail_waiting(tg_id: int, count: int, why: str, upto_id: int | None = None) -
     Закрываем самые новые из тех, под которые шёл поиск (upto_id): старые дождутся найденных людей."""
     with _conn() as c:
         ids = [r["id"] for r in c.execute(
-            "SELECT id FROM mini_taps WHERE tg_id=? AND status='queued' AND id<=? ORDER BY id DESC LIMIT ?",
+            "SELECT id FROM mini_taps WHERE tg_id=? AND status='queued' AND selected_lead_id IS NULL AND id<=? ORDER BY id DESC LIMIT ?",
             (tg_id, upto_id if upto_id is not None else 1 << 62, count))]
     return sum(1 for i in ids if finish_tap(i, status="failed", error=why))
 
@@ -814,7 +976,7 @@ def fail_waiting(tg_id: int, count: int, why: str, upto_id: int | None = None) -
 def last_failed_tap(tg_id: int) -> dict | None:
     """Последнее нажатие, которое не ушло (сообщение вернулось на баланс): экран говорит почему."""
     with _conn() as c:
-        row = c.execute("SELECT id, error, done_at FROM mini_taps WHERE tg_id=? AND status='failed'"
+        row = c.execute("SELECT id, error, done_at, balance_debit FROM mini_taps WHERE tg_id=? AND status='failed'"
                         " ORDER BY id DESC LIMIT 1", (tg_id,)).fetchone()
         return dict(row) if row else None
 
@@ -1032,11 +1194,14 @@ def mark_paid(payload: str, *, charge_id: str | None) -> dict | None:
     """Отмечает платёж оплаченным и начисляет сообщения. Идемпотентно: второй
     вызов по тому же платежу (повтор вебхука) ничего не начисляет и вернёт None."""
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT * FROM mini_payments WHERE payload=?", (payload,)).fetchone()
         if row is None or row["status"] == "paid":
             return None
-        c.execute("UPDATE mini_payments SET status='paid', charge_id=?, paid_at=? WHERE id=?",
-                  (charge_id, _now(), row["id"]))
+        changed = c.execute("UPDATE mini_payments SET status='paid', charge_id=?, paid_at=? WHERE id=? AND status!='paid'",
+                            (charge_id, _now(), row["id"]))
+        if changed.rowcount != 1:
+            return None
         c.execute("UPDATE mini_users SET balance=balance+? WHERE tg_id=?",
                   (row["messages"], row["tg_id"]))
         out = dict(row)

@@ -28,9 +28,10 @@ from telethon.tl.functions.contacts import ResolveUsernameRequest
 from data import analytics as an
 from data import miniapp_store as store
 from optimizer import health
-from parsing.smart.run import run_smart_parse
+from parsing.smart.run import ChannelProfileUnavailable, run_smart_parse
 from parsing.smart.settings import OUT_DIR, Params
 from .client_pool import pool
+from .miniapp_features import search_flow
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def _client(exclude: set[str]):
 def _params(user: dict, people: int = 1) -> Params:
     """Поиск людей под этого покупателя: его канал или его ниша, а не канал по умолчанию."""
     kind, value, tg = user.get("channel_kind") or "channel", user["channel"], user["tg_id"]
-    common = dict(people=people, reserve=RESERVE, days=DAYS, max_minutes=MAX_MINUTES,
+    common = dict(people=people, reserve=RESERVE, days=DAYS, max_minutes=MAX_MINUTES, brief_is_text=True,
                   rebuild_profile=int(user.get("parse_runs") or 0) == 0)   # первый поиск строит профиль заново
     if kind == "topic":
         # канала нет: условное имя для профиля и истории, а суть берётся из слов покупателя
@@ -137,17 +138,19 @@ def _take(tg: int, people: list, need: int, got: int) -> int:
     return taken
 
 
-async def find_people(user: dict, need: int) -> int:
+async def find_people(user: dict, need: int, *, search: dict | None = None, items: dict | None = None) -> int:
     """Ищет need новых людей для покупателя. Каждый найденный сразу попадает в его список клиентов
     (по мере нахождения, а не в конце). Возвращает, сколько нашли."""
     tg = user["tg_id"]
     tried: set[str] = set()
     got = 0
+    completed = False
+    profile_error = None
     for _ in range(ACCOUNT_TRIES):
         picked = _client(tried)
         if picked is None:
             log.warning("[miniapp-parse] нет свободного аккаунта для поиска (покупатель %s)", tg)
-            return got
+            break
         name, client = picked
         tried.add(name)
         store.state_set(f"parse_used:{name}", str(time.time()))
@@ -172,27 +175,112 @@ async def find_people(user: dict, need: int) -> int:
             continue                      # name уже в tried: следующий заход возьмёт другой аккаунт
 
         params = _params(user, need - got)
+        if search:
+            filters = search["filters"]
+            parts = (params.brief, filters["brief"], filters["keywords"])
+            params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
+            params.days = filters["days"]
+            params.languages = filters["language"]
+            if filters["requests_only"]:
+                params.warm = False
+            if search["kind"] == "groups":
+                params.min_members_group = filters["min_members"]
+            elif search["kind"] == "channels":
+                params.min_members_channel = filters["min_members"]
+            params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
 
         def on_found(people: list) -> None:
             nonlocal got
-            got += _take(tg, people, need, got)
+            if search is None:
+                got += _take(tg, people, need, got)
+            elif search["kind"] == "people":
+                _collect_people(people, search, items, need)
+                got = len(items)
 
         log.info("[miniapp-parse] ищем %d чел.: %s %r через %s (покупатель %s)",
                  need - got, user.get("channel_kind"), params.topic or params.channel, name, tg)
         try:
-            await run_smart_parse(params, client=client, echo=False, on_found=on_found,
-                                  on_people=on_found, handle_signals=False)
+            options = {}
+            if search and search["kind"] != "people":
+                options["on_sources"] = lambda sources: _collect_sources(sources, search, items)
+            await run_smart_parse(params, client=client, echo=False,
+                                  on_found=on_found if not options else None,
+                                  on_people=on_found if not options else None,
+                                  handle_signals=False, **options)
+            completed = True
         except asyncio.CancelledError:
             raise
+        except ChannelProfileUnavailable as error:
+            profile_error = error
+            log.warning("[miniapp-parse] %s не смог открыть @%s для профиля, пробуем следующий клиент",
+                        name, params.channel)
+            continue
+        except FloodWaitError as error:
+            _mark_flood(name, error.seconds)
+            continue
         except Exception:  # noqa: BLE001
             log.exception("[miniapp-parse] поиск не удался (покупатель %s)", tg)
+            if search and not items:
+                raise
         flood = _flood_seconds(os.path.splitext(params.out)[0] + ".log")
         if flood > params.max_flood_wait:
             _mark_flood(name, flood)
         if got >= need or flood <= params.max_flood_wait:
             return got               # нашли всех или поиск прошёл целиком: новых людей больше нет
+    if search and not completed and not items:
+        if profile_error:
+            raise profile_error
+        raise RuntimeError("Нет доступного клиента для поиска")
     return got
 
+
+def _collect_people(people: list, search: dict, items: dict, limit: int) -> None:
+    filters = search["filters"]
+    matched = [person for person in people if
+               (not filters["requests_only"] or person.kind == "hot")
+               and person.chats_member + person.chats_active >= filters["min_chats"]]
+    leads = _to_leads(matched)
+    contacted = an.already_contacted([lead["username"].lower() for lead in leads]) if leads else set()
+    for lead in leads:
+        if len(items) >= limit:
+            break
+        username = lead["username"].lower()
+        if username in contacted or an.is_suppressed(username):
+            continue
+        items.setdefault(username, {**lead, "username": username})
+
+
+def _collect_sources(sources: list, search: dict, items: dict) -> None:
+    kind = "group" if search["kind"] == "groups" else "channel"
+    for source in sources:
+        if (source.kind == kind and source.status == "selected" and re.fullmatch(r"[A-Za-z0-9_]{4,32}", source.username or "")
+                and source.members >= search["filters"]["min_members"]):
+            items[source.username.lower()] = {
+                "name": source.title or source.username, "url": source.link(), "members": source.members,
+            }
+        if len(items) >= 30:
+            break
+
+
+async def _run_search(search: dict) -> None:
+    items = {}
+    user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
+    try:
+        try:
+            await find_people(user, MAX_BATCH, search=search, items=items)
+        except ChannelProfileUnavailable:
+            brief = search["filters"]["brief"].strip()
+            if user["channel_kind"] != "channel" or not brief:
+                raise
+            log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
+            await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
+                              search=search, items=items)
+        store.finish_search(search["id"], list(items.values()))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("[miniapp-parse] поиск %s завершился с ошибкой", search["id"])
+        store.finish_search(search["id"], None)
 
 async def _prewarm_once() -> bool:
     """Найти человека заранее тому, кто ещё не нажимал. True — что-то делали.
@@ -222,15 +310,22 @@ async def _prewarm_once() -> bool:
 async def worker_loop() -> None:
     """Ищет людей для покупателей, у которых нажатий больше, чем найденных людей."""
     stale = store.parse_recover()
+    if search_flow():
+        store.recover_searches()
     if stale:
         log.info("[miniapp-parse] прерванных перезапуском поисков: %d (повторятся по нажатию)", stale)
     while True:
         tg = None
         try:
+            if search_flow():
+                search = store.claim_search()
+                if search:
+                    await _run_search(search)
+                    continue
             tg = store.next_search()
             if tg is None:
                 # нажатий нет — время заранее поискать тем, кто только ввёл канал
-                if not await _prewarm_once():
+                if search_flow() or not await _prewarm_once():
                     await asyncio.sleep(IDLE_SEC)
                 continue
             user = store.get_user(tg)

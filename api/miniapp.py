@@ -24,8 +24,9 @@ import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -34,13 +35,17 @@ from data import miniapp_store as store
 from . import miniapp_bot as bot
 from . import miniapp_channel as channel
 from . import miniapp_crypto as crypto
+from . import miniapp_yookassa as yookassa
 from . import miniapp_parse as finder
 from . import miniapp_send as sender
+from .miniapp_features import free_mode, messenger_enabled, search_flow
 from .inbox_service import EDIT_WINDOW_HOURS, InboxError, delete_message, edit_message, hydrate, send_reply
 
 log = logging.getLogger(__name__)
+payment_log = logging.getLogger("uvicorn.error.payments")
 
 router = APIRouter(prefix="/miniapp", tags=["miniapp"])
+router.include_router(yookassa.router)
 
 GIFT_MESSAGES = int(os.getenv("MINIAPP_GIFT", "10") or 10)
 MAX_PENDING_TAPS = 10      # сколько нажатий может ждать у одного покупателя (каждое — поиск человека)
@@ -54,13 +59,12 @@ def app_is_open(tg_id: int) -> bool:
     """Приложение открыто сейчас: бот не дублирует то, что человек и так видит в нём."""
     return time.time() - _seen.get(int(tg_id), 0.0) < APP_OPEN_GRACE_SEC
 
-# Пакеты сообщений, около 3 ₽ за сообщение (MINIAPP_PACKS в .env, JSON-список, перекрывает эти цены).
-# Расчёт на 26.10.2026: доллар по ЦБ ≈ 82,85 ₽; покупателю звезда обходится ≈ 1,65 ₽ ($0,0199), значит
-# 3 ₽ ≈ 1,8 звезды; USDT приравниваем к доллару: 3 ₽ ≈ 0,0362 USDT. Цены в stars и usdt пересчитывать вместе.
+# Public tariffs: 4 rubles per message. Stars and USDT use the previous pricing ratios.
+# MINIAPP_PACKS can override the native catalog.
 DEFAULT_PACKS = [
-    {"id": "p200", "messages": 200, "stars": 360, "usdt": 7.24},
-    {"id": "p500", "messages": 500, "stars": 900, "usdt": 18.10},
-    {"id": "p1000", "messages": 1000, "stars": 1800, "usdt": 36.20},
+    {"id": "p100", "messages": 100, "stars": 240, "usdt": 4.83},
+    {"id": "p200", "messages": 200, "stars": 480, "usdt": 9.65},
+    {"id": "p500", "messages": 500, "stars": 1200, "usdt": 24.13},
 ]
 METHODS = [
     {"id": "stars", "title": "Telegram Stars", "available": True},
@@ -93,6 +97,18 @@ def packs() -> list[dict]:
     return DEFAULT_PACKS
 
 
+# A stable Telegram ID keeps this private even if the username changes.
+TEST_PACK_USER_ID = 902585472
+TEST_PACK = {"id": "owner_test3", "messages": 3, "stars": 1, "usdt": 0.01, "badge": "Тест"}
+
+
+def packs_for_user(user: dict) -> list[dict]:
+    public = [p for p in packs() if p.get("id") != TEST_PACK["id"]]
+    if user.get("tg_id") == TEST_PACK_USER_ID:
+        return [*public, dict(TEST_PACK)]
+    return public
+
+
 # ──────────────────────────────────────────────────────────────────────────
 #  Авторизация
 # ──────────────────────────────────────────────────────────────────────────
@@ -120,7 +136,8 @@ def page() -> FileResponse:
 
 # Шрифт Inter лежит рядом с приложением: свой шрифт одинаково рисует цифры на любом устройстве.
 _STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-_STATIC_FILES = {"inter-cyrillic.woff2": "font/woff2", "inter-latin.woff2": "font/woff2"}
+_STATIC_FILES = {"inter-cyrillic.woff2": "font/woff2", "inter-latin.woff2": "font/woff2",
+                 "miniapp-search.js": "application/javascript"}
 
 
 @router.get("/static/{name}", include_in_schema=False)
@@ -129,7 +146,8 @@ def static_file(name: str) -> FileResponse:
     if ctype is None:
         raise HTTPException(status_code=404, detail="Не найдено")
     return FileResponse(os.path.join(_STATIC_DIR, name), media_type=ctype,
-                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
+                        headers={"Cache-Control": "no-cache" if name.endswith(".js") else
+                                 "public, max-age=31536000, immutable"})
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -140,20 +158,22 @@ def _leads_view(user: dict) -> dict:
     """Поиск человека умным парсингом: идёт ли он сейчас и почему не ушло последнее нажатие."""
     fail = store.last_failed_tap(user["tg_id"])
     return {"searching": (user.get("parse_status") or "") == "running",
-            "last_fail": {"id": fail["id"], "error": fail["error"]} if fail else None}
+            "last_fail": {"id": fail["id"], "error": fail["error"], "refunded": bool(fail["balance_debit"])}
+            if fail else None}
 
 
 def _channel_view(user: dict | None) -> dict | None:
     if not user or not user.get("channel"):
         return None
     return {"handle": user["channel"], "kind": user.get("channel_kind") or "channel",
-            "status": user.get("channel_status") or "building",
+            "status": user.get("channel_status") or "building", "description": user.get("channel_brief") or "",
             "text": user.get("offer_text") or "", "error": user.get("channel_error")}
 
 
 @router.get("/api/me")
 def me(user: dict = Depends(current_user)) -> dict:
     tg = user["tg_id"]
+    cutoff = time.time() - APP_OPEN_GRACE_SEC
     return {
         "user": {"id": tg, "first_name": user["first_name"], "username": user["username"]},
         "balance": user["balance"],
@@ -164,15 +184,21 @@ def me(user: dict = Depends(current_user)) -> dict:
         "pending": store.pending_taps(tg),
         "transit": store.transit(tg),
         "sent": store.sent_total(tg),
-        "unread": store.unread_total(tg),
+        "messenger_enabled": messenger_enabled(),
+        "unread": store.unread_total(tg) if messenger_enabled() else 0,
         "support_unread": store.support_unread(tg),
         **({"operator": True, "ops_unread": store.ops_unread_threads()} if _is_operator(user) else {}),
         "has_paid": store.has_paid(tg),
+        **({"search_flow": {"balance": store.paid_messages(tg), "free": free_mode(),
+                            "online": sum(last >= cutoff for last in tuple(_seen.values()))}}
+           if search_flow() else {}),
     }
 
 
 @router.post("/api/gift")
 def claim_gift(user: dict = Depends(current_user)) -> dict:
+    if search_flow():
+        raise HTTPException(status_code=404, detail="Не найдено")
     claimed = store.claim_gift(user["tg_id"], GIFT_MESSAGES)
     fresh = store.get_user(user["tg_id"])
     return {"claimed": claimed, "balance": fresh["balance"]}
@@ -191,6 +217,8 @@ def set_lang(body: LangIn, user: dict = Depends(current_user)) -> dict:
 
 class ChannelIn(BaseModel):
     channel: str = Field(min_length=1, max_length=400)
+    kind: str | None = Field(default=None, pattern="^(channel|topic)$")
+    description: str = Field(default="", max_length=300)
 
 
 class TextIn(BaseModel):
@@ -206,7 +234,16 @@ def get_channel(user: dict = Depends(current_user)) -> dict:
 async def set_channel(body: ChannelIn, user: dict = Depends(current_user)) -> dict:
     """Покупатель говорит, что продвигает (канал, продукт или нишу); сервис в фоне пишет текст (building → ready)."""
     try:
-        channel.start_build(user["tg_id"], body.channel)
+        if body.kind == "channel":
+            channel.start_build(user["tg_id"], channel.normalize(body.channel), kind="channel",
+                                brief=body.description.strip())
+        elif body.kind == "topic":
+            topic = " ".join(body.channel.split())
+            if len(topic) < channel.MIN_TOPIC_LEN:
+                raise channel.ChannelError("Опишите продукт или нишу подробнее")
+            channel.start_build(user["tg_id"], topic[:channel.MAX_TOPIC_LEN], kind="topic")
+        else:
+            channel.start_build(user["tg_id"], body.channel)
     except channel.ChannelError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"channel": _channel_view(store.get_user(user["tg_id"]))}
@@ -228,6 +265,8 @@ def set_text(body: TextIn, user: dict = Depends(current_user)) -> dict:
 @router.post("/api/tap")
 async def tap(user: dict = Depends(current_user)) -> dict:
     """Одно нажатие большой кнопки: списываем 1 сообщение и ставим его в очередь отправки."""
+    if search_flow():
+        raise HTTPException(status_code=404, detail="Не найдено")
     tg = user["tg_id"]
     fresh = store.get_user(tg) or {}
     if fresh.get("channel_status") != "ready" or not (fresh.get("offer_text") or "").strip():
@@ -265,6 +304,8 @@ async def tap_batch(body: BatchIn, user: dict = Depends(current_user)):
     Приложение можно закрыть — очередь живёт на сервере, воркер отправляет по мере того,
     как находятся люди и освобождаются аккаунты. Покупатель вернётся и увидит результат.
     """
+    if search_flow():
+        raise HTTPException(status_code=404, detail="Не найдено")
     tg = user["tg_id"]
     fresh = store.get_user(tg) or {}
     if fresh.get("channel_status") != "ready" or not (fresh.get("offer_text") or "").strip():
@@ -283,6 +324,79 @@ async def tap_batch(body: BatchIn, user: dict = Depends(current_user)):
     after = store.get_user(tg) or {}
     return {"queued": want, "balance": after.get("balance", 0),
             "pending": store.pending_taps(tg), "sent": store.sent_total(tg)}
+
+
+class SearchIn(BaseModel):
+    kind: str = Field(pattern="^(people|groups|channels)$")
+    days: int = Field(default=30, ge=1, le=90)
+    language: str = Field(default="ru", pattern="^(ru|en|ru,en)$")
+    keywords: str = Field(default="", max_length=160)
+    min_members: int = Field(default=100, ge=0, le=500_000)
+    min_chats: int = Field(default=0, ge=0, le=12)
+    requests_only: bool = False
+
+
+def require_search_flow() -> None:
+    if not search_flow():
+        raise HTTPException(status_code=404, detail="Не найдено")
+
+
+def _owned_search(tg_id: int, search_id: int) -> dict:
+    search = store.get_search(tg_id, search_id)
+    if search is None:
+        raise HTTPException(status_code=404, detail="Поиск не найден")
+    return search
+
+
+@router.get("/api/searches", dependencies=[Depends(require_search_flow)])
+def searches(user: dict = Depends(current_user)) -> list[dict]:
+    return store.list_searches(user["tg_id"])
+
+
+@router.post("/api/searches", dependencies=[Depends(require_search_flow)])
+def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
+    search_id = store.create_search(user["tg_id"], body.kind, body.model_dump(exclude={"kind"}))
+    if search_id is None:
+        raise HTTPException(status_code=409, detail="Сначала укажите канал или нишу")
+    return {"id": search_id}
+
+
+@router.get("/api/searches/{search_id}", dependencies=[Depends(require_search_flow)])
+def search_results(search_id: int, user: dict = Depends(current_user)) -> dict:
+    search = _owned_search(user["tg_id"], search_id)
+    items = search["items"]
+    if search["kind"] == "people":
+        items = [{"id": index, "name": item.get("name") or "Пользователь Telegram"}
+                 for index, item in enumerate(items)]
+    return {**{key: search[key] for key in ("id", "kind", "project", "project_kind", "status", "created_at")},
+            "items": items}
+
+
+class SearchMessageIn(BaseModel):
+    recipient: int = Field(ge=0, le=100)
+    text: str = Field(min_length=MIN_TEXT_LEN, max_length=1000)
+
+
+@router.post("/api/searches/{search_id}/message", dependencies=[Depends(require_search_flow)])
+def message_search_result(search_id: int, body: SearchMessageIn, user: dict = Depends(current_user)) -> dict:
+    tg_id = user["tg_id"]
+    search = _owned_search(tg_id, search_id)
+    if search["kind"] != "people" or search["status"] != "done" or body.recipient >= len(search["items"]):
+        raise HTTPException(status_code=404, detail="Получатель не найден")
+    text = body.text.strip()
+    if len(text) < MIN_TEXT_LEN:
+        raise HTTPException(status_code=400, detail=f"Напишите сообщение подлиннее (от {MIN_TEXT_LEN} символов)")
+    item = search["items"][body.recipient]
+    status = store.enqueue_selected(tg_id, search_id, item["username"], text, MAX_PENDING_TAPS, free=free_mode())
+    if status == "payment":
+        raise HTTPException(status_code=402, detail="Для отправки нужно одно оплаченное сообщение")
+    if status != "queued":
+        errors = {"missing": (404, "Получатель не найден"),
+                  "busy": (429, "Дождитесь отправки предыдущих сообщений"),
+                  "duplicate": (409, "Сообщение этому человеку уже отправлено или обработано")}
+        code, detail = errors[status]
+        raise HTTPException(status_code=code, detail=detail)
+    return {"balance": store.paid_messages(tg_id), "pending": store.pending_taps(tg_id)}
 
 
 @router.post("/api/session/{event}")
@@ -374,7 +488,12 @@ def ops_stats(user: dict = Depends(current_user)) -> dict:
     }
 
 
-@router.get("/api/chats")
+def require_messenger() -> None:
+    if not messenger_enabled():
+        raise HTTPException(status_code=404, detail="Раздел «Чаты» временно недоступен")
+
+
+@router.get("/api/chats", dependencies=[Depends(require_messenger)])
 def chats(user: dict = Depends(current_user)) -> dict:
     return {"chats": store.user_conversations(user["tg_id"])}
 
@@ -384,7 +503,7 @@ def _own_conversation(conv_id: int, user: dict) -> None:
         raise HTTPException(status_code=404, detail="Диалог не найден")
 
 
-@router.get("/api/chats/{conv_id}")
+@router.get("/api/chats/{conv_id}", dependencies=[Depends(require_messenger)])
 async def chat(conv_id: int, user: dict = Depends(current_user)) -> dict:
     from data import inbox
     _own_conversation(conv_id, user)
@@ -425,7 +544,7 @@ class ReplyIn(BaseModel):
     text: str = Field(min_length=1, max_length=4096)
 
 
-@router.post("/api/chats/{conv_id}/reply")
+@router.post("/api/chats/{conv_id}/reply", dependencies=[Depends(require_messenger)])
 async def reply(conv_id: int, body: ReplyIn, user: dict = Depends(current_user)) -> dict:
     _own_conversation(conv_id, user)
     from data import inbox
@@ -449,7 +568,7 @@ def _editable_age(sent_at: str | None) -> bool:
     return datetime.now(timezone.utc) - d <= timedelta(hours=EDIT_WINDOW_HOURS)
 
 
-@router.patch("/api/chats/{conv_id}/messages/{msg_id}")
+@router.patch("/api/chats/{conv_id}/messages/{msg_id}", dependencies=[Depends(require_messenger)])
 async def edit_msg(conv_id: int, msg_id: int, body: ReplyIn, user: dict = Depends(current_user)) -> dict:
     _own_conversation(conv_id, user)
     try:
@@ -461,7 +580,7 @@ async def edit_msg(conv_id: int, msg_id: int, body: ReplyIn, user: dict = Depend
     return {"ok": True}
 
 
-@router.delete("/api/chats/{conv_id}/messages/{msg_id}")
+@router.delete("/api/chats/{conv_id}/messages/{msg_id}", dependencies=[Depends(require_messenger)])
 async def delete_msg(conv_id: int, msg_id: int, user: dict = Depends(current_user)) -> dict:
     _own_conversation(conv_id, user)
     try:
@@ -645,7 +764,19 @@ async def ops_reply(tg_id: int, body: SupportIn, user: dict = Depends(current_op
 
 @router.get("/api/packs")
 def get_packs(user: dict = Depends(current_user)) -> dict:
-    return {"packs": packs(), "methods": visible_methods()}
+    rubles = {pack["id"]: pack["rub"] for pack in yookassa.PACKS}
+    if user["tg_id"] == yookassa.OWNER_ID:
+        rubles[TEST_PACK["id"]] = 1
+    catalog = [{**pack, "rub": rubles.get(pack["id"])} for pack in packs_for_user(user)]
+    return {"packs": catalog, "methods": visible_methods(), "rub_available": yookassa.active()}
+
+
+@router.post("/api/checkout-link")
+def checkout_link(response: Response, user: dict = Depends(current_user)) -> dict:
+    if free_mode() or not yookassa.active():
+        raise HTTPException(status_code=409, detail="Оплата в рублях временно недоступна")
+    response.headers["Cache-Control"] = "no-store"
+    return {"url": yookassa.public_url() + "/", "code": yookassa.issue_login_code(user["tg_id"], handoff=True)}
 
 
 class InvoiceIn(BaseModel):
@@ -655,22 +786,27 @@ class InvoiceIn(BaseModel):
 
 @router.post("/api/invoice")
 async def invoice(body: InvoiceIn, user: dict = Depends(current_user)) -> dict:
-    pack = next((p for p in packs() if p["id"] == body.pack_id), None)
+    if free_mode():
+        raise HTTPException(status_code=409, detail="Сейчас сообщения отправляются бесплатно")
+    pack = next((p for p in packs_for_user(user) if p["id"] == body.pack_id), None)
     if pack is None:
         raise HTTPException(status_code=404, detail="Пакет не найден")
     if body.method == "crypto":
         if not crypto.enabled() or not pack.get("usdt"):
             raise HTTPException(status_code=400, detail="Этот способ оплаты пока недоступен")
         try:
-            return crypto.create_invoice(user["tg_id"], pack)
+            result = crypto.create_invoice(user["tg_id"], pack)
+            payment = store.get_payment_by_payload(result["payload"])
+            payment_log.info("[payment] invoice_created id=%s method=crypto", payment["id"])
+            return result
         except RuntimeError as e:
             log.warning("[miniapp] заказ USDT не создан: %s", e)
             raise HTTPException(status_code=503, detail="Не удалось создать счёт, попробуйте позже")
     if body.method != "stars":
         raise HTTPException(status_code=400, detail="Этот способ оплаты пока недоступен")
     payload = "mini-" + secrets.token_hex(12)
-    store.create_payment(user["tg_id"], pack_id=pack["id"], messages=int(pack["messages"]),
-                         amount=int(pack["stars"]), currency="XTR", method="stars", payload=payload)
+    payment_id = store.create_payment(user["tg_id"], pack_id=pack["id"], messages=int(pack["messages"]),
+                                      amount=int(pack["stars"]), currency="XTR", method="stars", payload=payload)
     try:
         link = await bot.create_stars_invoice(
             title=f"{pack['messages']} сообщений",
@@ -679,16 +815,36 @@ async def invoice(body: InvoiceIn, user: dict = Depends(current_user)) -> dict:
     except Exception as e:  # noqa: BLE001
         log.warning("[miniapp] счёт не создан: %s", e)
         raise HTTPException(status_code=502, detail="Не удалось создать счёт, попробуйте ещё раз")
+    payment_log.info("[payment] invoice_created id=%s method=stars", payment_id)
     return {"link": link, "payload": payload}
 
 
 @router.get("/api/invoice/{payload}")
 def invoice_status(payload: str, user: dict = Depends(current_user)) -> dict:
-    """Оплачен ли заказ USDT: приложение спрашивает, пока человек переводит деньги."""
-    res = crypto.status(user["tg_id"], payload)
-    if res is None:
+    """Server-confirmed payment status for both Stars and USDT, visible only to its owner."""
+    pay = store.get_payment_by_payload(payload)
+    if pay is None or pay["tg_id"] != user["tg_id"]:
         raise HTTPException(status_code=404, detail="Заказ не найден")
-    return res
+    return {"status": pay["status"], "balance": (store.get_user(user["tg_id"]) or {}).get("balance", 0)}
+
+
+class PaymentEventIn(BaseModel):
+    payload: str = Field(min_length=1, max_length=80)
+    event: Literal["opened", "paid", "pending", "failed", "cancelled", "open_failed"]
+    platform: str = Field(default="unknown", max_length=32, pattern=r"^[a-zA-Z0-9_.-]+$")
+    version: str = Field(default="unknown", max_length=32, pattern=r"^[a-zA-Z0-9_.-]+$")
+    error_code: str = Field(default="none", max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+
+
+@router.post("/api/payment-event")
+def payment_event(body: PaymentEventIn, user: dict = Depends(current_user)) -> dict:
+    pay = store.get_payment_by_payload(body.payload)
+    if pay is None or pay["tg_id"] != user["tg_id"]:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    # Diagnostic events never change the balance or the trusted payment status.
+    payment_log.info("[payment] client id=%s event=%s platform=%s version=%s code=%s",
+             pay["id"], body.event, body.platform, body.version, body.error_code)
+    return {"ok": True}
 
 
 async def _crypto_notify(kind: str, data: dict) -> None:
@@ -721,21 +877,33 @@ async def webhook(request: Request,
     update = await request.json()
     try:
         await _handle_update(update)
-    except Exception:  # noqa: BLE001 — Telegram повторит апдейт при ошибке, нам это не нужно
+    except Exception:  # noqa: BLE001
         log.exception("[miniapp-bot] апдейт не обработан")
+        if update.get("pre_checkout_query") or (update.get("message") or {}).get("successful_payment"):
+            # A failed credit must be retried by Telegram rather than acknowledged and lost.
+            raise HTTPException(status_code=503, detail="Payment processing unavailable") from None
     return {"ok": True}
+
+
+def _stars_payment_matches(pay: dict | None, data: dict, payer_id: int | None) -> bool:
+    return bool(pay and pay["method"] == "stars" and pay["currency"] == "XTR"
+                and pay["tg_id"] == payer_id and data.get("currency") == "XTR"
+                and pay["amount"] == data.get("total_amount")
+                and (pay["pack_id"] != TEST_PACK["id"] or payer_id == TEST_PACK_USER_ID))
 
 
 async def _handle_update(update: dict) -> None:
     pcq = update.get("pre_checkout_query")
     if pcq:
         pay = store.get_payment_by_payload(pcq.get("invoice_payload", ""))
-        ok = pay is not None and pay["status"] == "pending"
+        ok = (_stars_payment_matches(pay, pcq, (pcq.get("from") or {}).get("id"))
+              and pay["status"] == "pending")
         params = {"pre_checkout_query_id": pcq["id"], "ok": ok}
         if not ok:
             lang = bot.lang_of(store.get_user(pcq["from"]["id"]) if pcq.get("from") else None)
             params["error_message"] = bot.tx("stale_invoice", lang)
         await bot.call("answerPreCheckoutQuery", **params)
+        payment_log.info("[payment] pre_checkout id=%s accepted=%s", pay["id"] if pay else "unknown", ok)
         return
 
     cq = update.get("callback_query")
@@ -747,13 +915,35 @@ async def _handle_update(update: dict) -> None:
     chat_id = (msg.get("chat") or {}).get("id")
     if not chat_id:
         return
+
+    if (msg.get("text") or "").strip() in ("/start paylogin", "/weblogin"):
+        frm = msg.get("from") or {}
+        if (msg.get("chat") or {}).get("type") != "private" or frm.get("id") != chat_id:
+            return
+        store.upsert_user(chat_id, username=frm.get("username"),
+                          first_name=frm.get("first_name"), last_name=frm.get("last_name"))
+        try:
+            code = yookassa.issue_login_code(chat_id)
+        except HTTPException as error:
+            await bot.send(chat_id, str(error.detail))
+            return
+        await bot.call("sendMessage", chat_id=chat_id,
+                       text="Код входа на сайт «Клиент в один клик»:\n\n" + code
+                       + "\n\nВведите его на странице, где запросили вход. Код действует 10 минут. "
+                         "Не сообщайте его другим людям.")
+        return
     if not msg.get("successful_payment") and await _handle_operator(msg):
         return
     paid = msg.get("successful_payment")
     if paid:
+        pay = store.get_payment_by_payload(paid.get("invoice_payload", ""))
+        if not _stars_payment_matches(pay, paid, (msg.get("from") or {}).get("id")) or not paid.get("telegram_payment_charge_id"):
+            payment_log.error("[payment] rejected_receipt id=%s", pay["id"] if pay else "unknown")
+            return
         res = store.mark_paid(paid.get("invoice_payload", ""),
                               charge_id=paid.get("telegram_payment_charge_id"))
         if res:
+            payment_log.info("[payment] credited id=%s method=stars messages=%s", res["id"], res["messages"])
             lang = bot.lang_of(store.get_user(res["tg_id"]))
             await bot.send(chat_id, bot.paid_text(res["messages"], lang), button=bot.tx("open", lang))
         return
@@ -767,7 +957,8 @@ async def _handle_update(update: dict) -> None:
             await bot.send(chat_id, bot.LANG_PROMPT, keyboard=bot.lang_keyboard())
             return
         lang = bot.lang_of(user)
-        await bot.send(chat_id, bot.tx("welcome", lang), button=bot.tx("open_app", lang))
+        await bot.send(chat_id, bot.tx(welcome_key(), lang),
+                       button=bot.tx("open_app", lang))
 
 
 async def _handle_lang_choice(cq: dict) -> None:
@@ -789,7 +980,14 @@ async def _handle_lang_choice(cq: dict) -> None:
             await bot.call("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
         except Exception:  # noqa: BLE001
             pass
-    await bot.send(chat_id, bot.tx("welcome", lang), button=bot.tx("open_app", lang))
+    await bot.send(chat_id, bot.tx(welcome_key(), lang),
+                   button=bot.tx("open_app", lang))
+
+
+def welcome_key() -> str:
+    if free_mode():
+        return "welcome_free"
+    return "welcome_search" if search_flow() else "welcome"
 
 
 # ──────────────────────────────────────────────────────────────────────────
@@ -798,6 +996,11 @@ async def _handle_lang_choice(cq: dict) -> None:
 
 async def _notify_replies(cursor: int) -> int:
     """Новые сообщения от людей: бот пишет покупателю, только если приложение у него закрыто."""
+    if not messenger_enabled():
+        latest = store.max_inbound_id()
+        if latest > cursor:
+            store.state_set("notify_cursor", str(latest))
+        return max(cursor, latest)
     rows = store.inbound_since(cursor)
     notified: set[tuple[int, int]] = set()
     for r in rows:
@@ -839,6 +1042,7 @@ _crypto_task: asyncio.Task | None = None
 async def startup() -> None:
     global _notify_task, _tap_task, _parse_task, _crypto_task
     store.init_store()
+    yookassa.startup()
     if not bot.bot_token():
         log.info("[miniapp] MINIAPP_BOT_TOKEN не задан — Mini App выключено")
         return
@@ -853,6 +1057,7 @@ async def startup() -> None:
 
 
 async def shutdown() -> None:
+    await yookassa.shutdown()
     for t in (_notify_task, _tap_task, _parse_task, _crypto_task):
         if t is not None:
             t.cancel()

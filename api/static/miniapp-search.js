@@ -1,0 +1,324 @@
+/* Новый сценарий подключается только для пользователей с search_flow в /api/me. */
+const SearchFlow = (() => {
+  const modes = {
+    people: { title: "Поиск людей", result: "Найденные люди", note: "Потенциальные клиенты по вашей теме." },
+    groups: { title: "Поиск чатов", result: "Найденные чаты", note: "Сообщества, где обсуждают вашу нишу." },
+    channels: { title: "Поиск каналов", result: "Найденные каналы", note: "Каналы с близкой тематикой." },
+  };
+  const commonFilters = {
+    keywords: ["Ключевые слова", "Ключевые слова"],
+    language: ["Язык", "Язык"],
+    days: ["Дни активности", "Активность за последние дни"],
+  };
+  const peopleFilters = {
+    min_chats: ["Общие чаты", "Минимум общих чатов по теме"],
+    requests_only: ["Целевой запрос", "Только люди с целевым запросом"],
+  };
+  let step = "";
+  let projectFrom = "home";
+  let detailId = null;
+  let detailsFrom = "collections";
+  let submitting = false;
+  let settings;
+
+  function key(name) { return "mini-search:" + S.me.user.id + ":" + name; }
+  function remember(name, value) {
+    try { localStorage.setItem(key(name), JSON.stringify(value)); } catch { /* private mode */ }
+  }
+  function load(name) {
+    try { return JSON.parse(localStorage.getItem(key(name))); } catch { return null; }
+  }
+
+  function renderHome() {
+    const ready = S.me.channel?.status === "ready";
+    const building = S.me.channel?.status === "building";
+    const orb = $("orb");
+    $("plaque").className = "plaque single";
+    $("plaque").innerHTML = `<div class="txt"><i class="search-online"></i>${fmt(S.me.search_flow.online)} онлайн</div>`;
+    orb.disabled = !ready || submitting;
+    S.orbMode = "";
+    orb.innerHTML = `<span class="orb-halo"></span><span class="orb ${orb.disabled ? "gray" : ""}"><span class="in">${ICON.send}<span class="lbl">Начать поиск</span></span></span>`;
+    orb.setAttribute("aria-label", "Начать поиск");
+    const config = settings || load("settings");
+    $("hint").textContent = building ? "Изучаем ваш канал или нишу…" : ready ?
+      (config ? modes[config.kind].title : "Выберите, кого искать") :
+      (S.me.channel?.error || "Укажите канал или нишу, чтобы начать");
+    $("searchSetupBtn").hidden = false;
+    $("searchSetupBtn").onclick = () => S.me.channel ? options() : openProject("home");
+  }
+
+  function button(id, label, style = "primary") {
+    return `<button type="button" class="btn ${style}" id="${id}">${esc(label)}</button>`;
+  }
+
+  function display(title, body, backButton = true) {
+    const area = $("searchFlowScreen");
+    area.innerHTML = `<div class="search-stack"><header class="search-heading">${backButton ?
+      `<button id="searchBack" class="backbtn" type="button" aria-label="Назад">${ICON.back}</button>` : ""}
+      <h1 class="title">${esc(title)}</h1></header>${body}</div>`;
+    area.scrollTop = 0;
+    if ($("searchBack")) $("searchBack").onclick = back;
+    syncBack();
+  }
+
+  function open(name) {
+    step = name;
+    showTab("search");
+  }
+
+  function onboarding() {
+    if (S.me.channel || load("onboarding")) return;
+    open("intro");
+    display("Как это работает", `<div class="card" style="padding:18px">
+      <b>Укажите канал или нишу</b><p class="note">Мы изучим тему и поможем найти аудиторию.</p>
+      <b>Запустите бесплатный поиск</b><p class="note">Результаты сохранятся в «Подборках».</p>
+      <b>Напишите выбранному человеку</b><p class="note">${S.me.search_flow.free ?
+        "Сообщения сейчас бесплатны." : "На первое сообщение расходуется одно оплаченное сообщение."}</p>
+      </div>${button("introNext", "Продолжить")}${button("introSkip", "Пропустить", "soft")}`, false);
+    $("introNext").onclick = () => { remember("onboarding", true); openProject("home"); };
+    $("introSkip").onclick = () => { remember("onboarding", true); showTab("home"); };
+  }
+
+  function openProject(from) {
+    projectFrom = from;
+    open("project");
+    const saved = S.me.channel;
+    const draft = {
+      kind: saved?.kind === "channel" ? "channel" : "topic",
+      channel: saved?.kind === "channel" ? "@" + saved.handle : "",
+      description: saved?.description || "",
+      topic: saved?.kind === "topic" ? saved.handle : "",
+    };
+    function fields() {
+      const channel = draft.kind === "channel";
+      display("Что вы продвигаете?", `<div class="seg" role="group" aria-label="Канал или ниша">
+        <button type="button" data-project-kind="channel" aria-pressed="${channel}" class="${channel ? "on" : ""}">Канал</button>
+        <button type="button" data-project-kind="topic" aria-pressed="${!channel}" class="${channel ? "" : "on"}">Продукт или ниша</button></div>
+        <form id="searchProjectForm" class="search-stack">
+          ${channel ? `<label class="search-field">Ссылка или @имя<input class="field" name="channel" maxlength="400" required value="${esc(draft.channel)}" placeholder="t.me/название"></label>
+            <label class="search-field">О чём канал?<textarea name="description" maxlength="300" placeholder="Необязательно. Мы сами изучим ваш канал.">${esc(draft.description)}</textarea></label>` :
+            `<label class="search-field">Расскажите о продукте или нише<textarea name="topic" maxlength="300" minlength="3" required placeholder="Что вы предлагаете и кто ваша аудитория?">${esc(draft.topic)}</textarea></label>`}
+          <p class="err" id="searchProjectError" role="alert" hidden></p>
+          <button class="btn primary">Продолжить</button>
+        </form>`);
+      const form = $("searchProjectForm");
+      form.oninput = (event) => { draft[event.target.name] = event.target.value; $("searchProjectError").hidden = true; };
+      $("searchFlowScreen").querySelectorAll("[data-project-kind]").forEach(el => {
+        el.onclick = () => { draft.kind = el.dataset.projectKind; fields(); };
+      });
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const submit = form.querySelector("button");
+        submit.disabled = true;
+        try {
+          const result = await api("channel", "POST", {
+            kind: draft.kind, channel: channel ? draft.channel.trim() : draft.topic.trim(),
+            description: channel ? draft.description.trim() : "",
+          });
+          S.me.channel = result.channel;
+          remember("onboarding", true);
+          if (S.tab === "search" && step === "project") options();
+        } catch (error) {
+          const element = form.querySelector("#searchProjectError");
+          element.textContent = error.message;
+          element.hidden = false;
+        } finally { submit.disabled = false; }
+      };
+    }
+    fields();
+  }
+
+  function options() {
+    open("options");
+    display("Что ищем для продвижения?", Object.entries(modes).map(([id, mode]) =>
+      `<article class="card search-option ${id === "people" ? "featured" : ""}">
+        <button class="search-choice" type="button" data-search-mode="${id}">
+          <span><strong>${mode.title}</strong><span class="note">${mode.note}</span></span>
+          <span aria-hidden="true">${ICON.chev}</span>
+        </button>
+        <div class="search-option-filters" role="group" aria-label="Фильтры · ${mode.title}">
+          ${Object.entries(filterLabels(id)).map(([name, [short, label]]) =>
+            `<button class="search-filter-chip" type="button" data-filter-mode="${id}" data-filter-name="${name}"
+              aria-label="${label} · ${mode.title}">${short}</button>`).join("")}
+        </div>
+      </article>`).join("") + button("changeSearchProject", "Изменить канал или нишу", "soft"));
+    $("changeSearchProject").onclick = () => openProject("home");
+    $("searchFlowScreen").querySelectorAll("[data-search-mode]").forEach(el => {
+      el.onclick = () => filters(el.dataset.searchMode);
+    });
+    $("searchFlowScreen").querySelectorAll("[data-filter-name]").forEach(el => {
+      el.onclick = () => filters(el.dataset.filterMode, el.dataset.filterName);
+    });
+  }
+
+  function filterLabels(mode) {
+    if (mode === "people") return {...commonFilters, ...peopleFilters};
+    return {...commonFilters, min_members: mode === "groups" ?
+      ["Участники", "Минимум участников"] : ["Подписчики", "Минимум подписчиков"]};
+  }
+
+  function filters(mode, focusName) {
+    open("filters");
+    const previous = settings || load("settings");
+    const config = previous?.kind === mode ? previous : {};
+    const people = mode === "people";
+    const labels = filterLabels(mode);
+    display("Фильтры", `<p class="note">${modes[mode].title}</p><form id="searchFilters" class="search-stack">
+      <label class="search-field">${labels.keywords[1]}<input name="keywords" class="field" maxlength="160" placeholder="Например, продвижение" value="${esc(config.keywords || "")}"></label>
+      <label class="search-field">${labels.language[1]}<select name="language" class="field">
+        ${[["ru","Русский"],["en","Английский"],["ru,en","Русский и английский"]].map(([id,label]) =>
+          `<option value="${id}" ${config.language === id ? "selected" : ""}>${label}</option>`).join("")}
+      </select></label>
+      <label class="search-field">${labels.days[1]}<input class="field" name="days" type="number" value="${config.days ?? 30}" min="1" max="90" required></label>
+      ${people ? `<label class="search-field">${labels.min_chats[1]}<input class="field" name="min_chats" type="number" min="0" max="12" value="${config.min_chats ?? 0}" required></label>
+        <label class="card search-card"><input name="requests_only" type="checkbox" ${config.requests_only ? "checked" : ""}>${labels.requests_only[1]}</label>` :
+        `<label class="search-field">${labels.min_members[1]}<input class="field" name="min_members" type="number" min="0" max="500000" value="${config.min_members ?? 100}" required></label>`}
+      <button type="submit" class="btn primary">Сохранить фильтры</button>
+    </form>`);
+    const form = $("searchFilters");
+    if (focusName) form.elements.namedItem(focusName)?.focus();
+    form.onsubmit = event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      settings = {kind:mode, keywords:data.get("keywords"), language:data.get("language"), days:Number(data.get("days")),
+        ...(people ? {min_chats:Number(data.get("min_chats")), requests_only:data.has("requests_only")} :
+          {min_members:Number(data.get("min_members"))})};
+      remember("settings", settings);
+      showTab("home");
+    };
+  }
+
+  async function start() {
+    if (S.me.channel?.status !== "ready" || submitting) return;
+    const config = settings || load("settings");
+    if (!config) { options(); return; }
+    submitting = true;
+    renderHome();
+    try {
+      const {id} = await api("searches", "POST", config);
+      if (S.tab === "home") details(id, "home");
+    } catch (error) {
+      toast(error.message);
+    } finally { submitting = false; renderHome(); }
+  }
+
+  function status(row) {
+    if (row.status === "queued") return "В очереди";
+    if (row.status === "running") return "Идёт поиск";
+    if (row.status === "failed") return "Поиск не удался";
+    return "Найдено " + row.count;
+  }
+
+  async function collections() {
+    step = "collections";
+    display("Подборки", '<p class="note">Загружаем историю…</p>', false);
+    try {
+      const searches = await api("searches");
+      if (S.tab !== "collections") return;
+      display("Подборки", searches.length ? searches.map(row =>
+        `<button type="button" class="card search-card" data-search-id="${row.id}">
+          <span class="ava">${row.kind === "people" ? ICON.msg : ICON.inbox}</span>
+          <span class="grow"><b>${modes[row.kind].title}</b><small>${esc(row.project_kind === "channel" ? "@" + row.project : row.project)}</small>
+          <small>${status(row)} · ${esc(when(row.created_at))}</small></span>${ICON.chev}
+        </button>`).join("") : `<div class="card empty"><b>Пока нет подборок</b>Результаты сохранятся здесь после поиска.</div>
+        ${button("searchFromEmpty", "Перейти к поиску", "soft")}`, false);
+      if ($("searchFromEmpty")) $("searchFromEmpty").onclick = () => showTab("home");
+      $("searchFlowScreen").querySelectorAll("[data-search-id]").forEach(el => {
+        el.onclick = () => details(Number(el.dataset.searchId), "collections");
+      });
+    } catch (error) {
+      if (S.tab === "collections") display("Подборки", `<p class="err">${esc(error.message)}</p>`, false);
+    }
+  }
+
+  async function details(id, from) {
+    detailsFrom = from;
+    detailId = id;
+    open("details");
+    display("Результаты поиска", '<p class="note">Загрузка…</p>');
+    const active = () => S.tab === "search" && step === "details" && detailId === id;
+    async function refresh() {
+      try {
+        const result = await api("searches/" + id);
+        if (!active()) return;
+        if (result.status === "running" || result.status === "queued") {
+          display(modes[result.kind].result, `<div class="card empty"><b>${status(result)}</b>Можно закрыть экран. Поиск появится в «Подборках».</div>
+            ${button("pendingCollections", "Открыть подборки", "soft")}`);
+          $("pendingCollections").onclick = () => showTab("collections");
+          setTimeout(() => { if (active()) refresh(); }, 2300);
+          return;
+        }
+        const people = result.kind === "people";
+        const cards = result.items.map(item => `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
+          <div class="grow"><b>${esc(item.name)}</b>${people ? "" : `<small>${fmt(item.members)} участников · <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Открыть</a></small>`}</div>
+          ${people ? `<button type="button" class="btn soft" style="width:auto;padding:0 12px;font-size:15px" data-recipient="${item.id}">Написать</button>` : ""}
+        </article>`).join("");
+        display(modes[result.kind].result, `<p class="note">${esc(result.project_kind === "channel" ? "@" + result.project : result.project)}</p>
+          ${result.status === "failed" ? '<div class="card empty"><b>Поиск не удался</b>Попробуйте запустить его снова.</div>' :
+            cards ? `<p class="note">Найдено ${result.items.length}${people && !S.me.search_flow.free ? ' · первое сообщение платное' : ''}</p>${cards}` :
+            '<div class="card empty"><b>Ничего не нашли</b>Попробуйте изменить фильтры.</div>'}`);
+        $("searchFlowScreen").querySelectorAll("[data-recipient]").forEach(el => {
+          const recipient = result.items.find(item => item.id === Number(el.dataset.recipient));
+          el.onclick = () => compose(result.id, recipient);
+        });
+      } catch (error) {
+        if (active()) display("Результаты поиска", `<p class="err">${esc(error.message)}</p>`);
+      }
+    }
+    await refresh();
+  }
+
+  function compose(searchId, recipient) {
+    let text = S.me.channel?.text || "";
+    function topup() { closeSheet(); openTopup(); }
+    function render() {
+      const free = S.me.search_flow.free;
+      if (!free && !S.me.search_flow.balance) {
+        $("sheetBody").innerHTML = `<h2>Первое сообщение</h2><p class="note">Кому: ${esc(recipient.name)}</p>
+          <p class="note">Поиск бесплатный. Чтобы написать человеку, пополните баланс сообщений.</p>`;
+        setMain("Пополнить баланс", topup);
+        return;
+      }
+      $("sheetBody").innerHTML = `<h2>Первое сообщение</h2><p class="note">Кому: ${esc(recipient.name)}</p>
+        <label class="search-field">Текст сообщения<textarea maxlength="1000" id="searchMessage">${esc(text)}</textarea></label>
+        ${free ? "" : '<p class="note">Спишется одно оплаченное сообщение.</p>'}<p class="err" id="searchMessageError" hidden></p>`;
+      const textarea = $("searchMessage");
+      const send = async () => {
+        mainProgress(true);
+        try {
+          const result = await api("searches/" + searchId + "/message", "POST", {recipient:recipient.id, text:text.trim()});
+          S.me.search_flow.balance = result.balance;
+          closeSheet();
+          if (messengerEnabled()) showTab("chats");
+          toast("Сообщение в очереди");
+          refreshMe();
+        } catch (error) {
+          if (S.layer !== "search-message") return;
+          if (!free && error.status === 402) { S.me.search_flow.balance = 0; render(); return; }
+          $("searchMessageError").textContent = error.message;
+          $("searchMessageError").hidden = false;
+          mainProgress(false);
+        }
+      };
+      const sync = () => setMain(free ? "Отправить" : "Отправить за 1 сообщение", send, {enabled:text.trim().length >= 10});
+      textarea.oninput = () => { text = textarea.value; sync(); };
+      sync();
+    }
+    openSheet("search-message");
+    render();
+  }
+
+  function canGoBack() { return S.tab === "search"; }
+  function activeTab() {
+    if (step === "details") return detailsFrom;
+    return step === "project" ? projectFrom : "home";
+  }
+  function back() {
+    if (step === "filters") options();
+    else if (step === "details") showTab(detailsFrom);
+    else if (step === "project") showTab(projectFrom);
+    else showTab("home");
+  }
+
+  return { renderHome, start, onboarding, openProject, collections, canGoBack, activeTab, back };
+})();
