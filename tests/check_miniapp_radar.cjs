@@ -25,12 +25,12 @@ test('тап сразу открывает радар, затем видны о�
     Promise.resolve({id: 7, kind: 'people', ...states.shift()}));
   fx.flow.renderHome();
   assert.match(fx.$('orb').innerHTML, /Начать поиск/);
-  fx.flow.start();
+  for (const name of ['Люди', 'Чаты', 'Каналы']) assert.match(fx.$('searchHomeTypes').innerHTML, new RegExp(name));
+  const action = fx.flow.start();
   assert.equal(fx.S.tab, 'search');
   assert.match(fx.html(), /search-radar/);
-  for (const name of ['Люди', 'Чаты', 'Каналы', 'Настройки поиска']) assert.match(fx.html(), new RegExp(name));
-  assert.equal(accept, undefined);
-  const action = fx.$('radarRun').onclick();
+  assert.equal(typeof accept, 'function');
+  assert.doesNotMatch(fx.html(), /radarRun/);
   accept({id: 7}); await action;
   assert.match(fx.html(), /В очереди/);
   await fx.timers.shift()();
@@ -42,15 +42,19 @@ test('тап сразу открывает радар, затем видны о�
 
 test('без настроек радар предлагает выбор, не отправляя запрос', async () => {
   const fx = fixture(null, () => assert.fail('не должен запускать поиск'));
+  fx.flow.renderHome();
+  assert.equal(fx.$('orb').disabled, true);
   await fx.flow.start();
-  assert.match(fx.html(), /search-radar/);
-  assert.match(fx.html(), /Выберите, что искать/);
-  assert.match(fx.html(), /id="radarRun"[^>]+disabled/);
-  fx.$('radar-kind-channels').onclick();
-  fx.$('radarFilters').onclick();
+  assert.equal(fx.S.tab, 'home');
+  fx.$('home-kind-channels').onclick();
+  assert.equal(fx.$('orb').disabled, false);
+  fx.$('searchSetupBtn').onclick();
   assert.match(fx.html(), /Минимум подписчиков/);
   fx.flow.back();
-  assert.match(fx.html(), /id="radar-kind-channels"\s+class="on" aria-pressed="true"/);
+  assert.equal(fx.S.tab, 'home');
+  assert.match(fx.$('searchHomeTypes').innerHTML, /id="home-kind-channels"[^>]+aria-pressed="true"/);
+  fx.$('home-kind-channels').onclick();
+  assert.equal(fx.$('orb').disabled, true);
 });
 
 test('ответ на запуск не возвращает пользователя на радар после ухода', async () => {
@@ -58,8 +62,7 @@ test('ответ на запуск не возвращает пользоват�
   const fx = fixture({kind: 'people'}, (path, method) => {
     assert.equal(method, 'POST'); return new Promise(r => { accept = r; });
   });
-  fx.flow.start();
-  const action = fx.$('radarRun').onclick();
+  const action = fx.flow.start();
   fx.S.tab = 'collections';
   accept({id: 7}); await action;
   assert.equal(fx.S.tab, 'collections');
