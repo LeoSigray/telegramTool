@@ -18,6 +18,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from . import service_status
 
 from accounts.manager import migrate_all_sessions
 from config import SESSIONS_DIR, DATA_DIR
@@ -122,6 +124,22 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="telegramTool API", version="0.2.0", lifespan=lifespan)
+
+@app.middleware("http")
+async def miniapp_errors(request, call_next):
+    if not request.url.path.startswith("/miniapp/api/"):
+        return await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        log.exception("Mini App request failed: %s", request.url.path)
+        service_status.report_fault("api")
+        return JSONResponse(status_code=503, content={"detail": service_status.MESSAGE, "maintenance": True})
+    if response.status_code >= 500:
+        service_status.report_fault("api")
+        return JSONResponse(status_code=response.status_code, content={"detail": service_status.MESSAGE, "maintenance": True})
+    return response
+
 
 app.add_middleware(
     CORSMiddleware,

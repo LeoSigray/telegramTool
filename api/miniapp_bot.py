@@ -192,13 +192,25 @@ LANGS = ("ru", "en")
 LANG_PROMPT = "Выберите язык / Choose your language"
 
 _T = {
-    "welcome": {
+    "welcome_free": {
         "ru": ("Здравствуйте! Это «Клиент в один клик».\n\n"
-               "Скажите, что вы продвигаете, и нажимайте на большую кнопку: каждое нажатие отправляет "
-               "одно сообщение. Отвечайте людям прямо здесь. Первые 10 сообщений — в подарок."),
+               "Укажите канал или нишу, найдите людей, чаты или каналы. Результаты сохранятся в «Подборках». "
+               "Поиск и сообщения сейчас бесплатны."),
         "en": ("Hello! This is “Client in One Click”.\n\n"
-               "Tell us what you promote and tap the big button: every tap sends one message. "
-               "Reply to people right here. Your first 10 messages are a gift."),
+               "Choose a channel or niche to find people, groups, or channels. Results are saved in Collections. "
+               "Search and messages are currently free."),
+    },
+    "welcome_search": {
+        "ru": ("Здравствуйте! Это «Клиент в один клик».\n\n"
+               "Укажите канал или нишу, чтобы бесплатно найти аудиторию. Результаты останутся "
+               "в «Подборках». Если захотите написать выбранному человеку, понадобится оплаченное сообщение."),
+        "en": ("Hello! This is “Client in One Click”.\n\n"
+               "Choose a channel or niche to search for an audience for free. Results are saved "
+               "in Collections. Sending a first message requires a paid message credit."),
+    },
+    "welcome": {
+        "ru": "Один клик — чтобы рассказать о себе потенциальным клиентам.\n\n«Клиент в один клик» помогает находить аудиторию для вашего бизнеса, услуги или Telegram-канала. За простой кнопкой стоят алгоритмы поиска и подбора по выбранной нише: ваше предложение направляется людям, которым оно может быть интересно.\n\nВсё прозрачно: вы оплачиваете отправленные сообщения, видите статистику и лично общаетесь с теми, кто ответил. Число обращений зависит от вашего предложения — гарантированных продаж мы не обещаем.\n\n🎁 Первые 10 сообщений бесплатно — попробуйте и оцените работу сервиса до покупки.",
+        "en": "One click to introduce yourself to potential customers.\n\n“Client in One Click” helps find an audience for your business, service or Telegram channel. Behind the simple button are search and matching algorithms based on your chosen niche: your offer is sent to people who may be interested.\n\nEverything is transparent: you pay for messages sent, see the statistics and speak directly with people who reply. The number of enquiries depends on your offer — we do not promise guaranteed sales.\n\n🎁 Your first 10 messages are free — try the service before purchasing."
     },
     "open": {"ru": "Открыть", "en": "Open"},
     "open_app": {"ru": "Открыть приложение", "en": "Open the app"},
