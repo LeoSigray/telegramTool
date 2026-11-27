@@ -456,11 +456,20 @@ def get_search(tg_id: int, search_id: int) -> dict | None:
         return _search_record(row) if row else None
 
 
-def search_feed(tg_id: int) -> dict:
+def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) -> dict:
     """Лента текущего проекта: повторный прогон не дублирует карточки."""
     feed = {kind: [] for kind in ("people", "groups", "channels")}
     seen = {kind: set() for kind in feed}
     with _conn() as c:
+        states = {}
+        if outreach:
+            for lead in c.execute("SELECT lower(username) AS username,status FROM mini_leads WHERE tg_id=? AND status!='new' ORDER BY id", (tg_id,)):
+                states[lead["username"]] = lead["status"]
+        threads = {}
+        if dialogs:
+            for row in c.execute("SELECT ic.id,ic.username" + _OWNED + " WHERE m.tg_id=? ORDER BY ic.id", (tg_id,)):
+                if row["username"]:
+                    threads[row["username"].lstrip("@").lower()] = row["id"]
         rows = c.execute(
             "SELECT s.id,s.kind,s.items FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
             " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
@@ -476,8 +485,12 @@ def search_feed(tg_id: int) -> dict:
                     continue
                 seen[kind].add(identity)
                 if kind == "people":
-                    feed[kind].append({"search_id": row["id"], "id": idx,
-                                       "name": item.get("name") or "Пользователь Telegram"})
+                    entry = {"search_id": row["id"], "id": idx,
+                             "name": item.get("name") or "Пользователь Telegram"}
+                    if outreach:
+                        entry["outreach"] = states.get(identity, "new")
+                        entry["conversation_id"] = threads.get(identity)
+                    feed[kind].append(entry)
                 else:
                     feed[kind].append({k: item[k] for k in ("name", "url", "members") if k in item})
     return feed
@@ -548,22 +561,61 @@ def enqueue_selected(tg_id: int, search_id: int, username: str, text: str, max_p
             return "busy"
         if not free and _paid_messages(c, tg_id) < 1:
             return "payment"
-        if lead:
-            lead_id = lead["id"]
-            c.execute("UPDATE mini_leads SET status='reserved' WHERE id=?", (lead_id,))
-        else:
-            lead_id = c.execute(
-                "INSERT INTO mini_leads (tg_id,username,user_id,name,why,status,created_at)"
-                " VALUES (?,?,?,?,?,'reserved',?)",
-                (tg_id, username, item.get("user_id"), item.get("name"), item.get("why"), _now()),
-            ).lastrowid
-        if not free:
-            c.execute("UPDATE mini_users SET balance=balance-1 WHERE tg_id=?", (tg_id,))
-        c.execute("INSERT INTO mini_taps (tg_id,selected_lead_id,message_text,created_at,balance_debit)"
-                  " VALUES (?,?,?,?,?)", (tg_id, lead_id, text, _now(), int(not free)))
-        _bump_tap_counters(c, tg_id)
+        _queue_outreach_item(c, tg_id, username, item, lead, text, free)
         return "queued"
 
+
+def _queue_outreach_item(c, tg_id, username, item, lead, text, free):
+    if lead:
+        lead_id = lead["id"]
+        c.execute("UPDATE mini_leads SET status='reserved' WHERE id=?", (lead_id,))
+    else:
+        lead_id = c.execute(
+            "INSERT INTO mini_leads (tg_id,username,user_id,name,why,status,created_at)"
+            " VALUES (?,?,?,?,?,'reserved',?)",
+            (tg_id, username, item.get("user_id"), item.get("name"), item.get("why"), _now()),
+        ).lastrowid
+    if not free:
+        c.execute("UPDATE mini_users SET balance=balance-1 WHERE tg_id=?", (tg_id,))
+    c.execute("INSERT INTO mini_taps (tg_id,selected_lead_id,message_text,created_at,balance_debit)"
+              " VALUES (?,?,?,?,?)", (tg_id, lead_id, text, _now(), int(not free)))
+    _bump_tap_counters(c, tg_id)
+
+
+def enqueue_outreach(tg_id: int, recipients: list[tuple[int, int]], text: str, max_pending: int,
+                     *, free: bool = False) -> tuple[str, int]:
+    """Пачка либо полностью попадает в обычную очередь, либо не меняет её."""
+    if not recipients:
+        return "missing", 0
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        seen, cached, plan = set(), {}, []
+        for search_id, idx in recipients:
+            if search_id not in cached:
+                row = c.execute("SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND status='done'",
+                                (search_id, tg_id)).fetchone()
+                cached[search_id] = json.loads(row["items"]) if row else []
+            items = cached[search_id]
+            if not 0 <= idx < len(items) or not items[idx].get("username"):
+                return "missing", 0
+            item = items[idx]
+            username = item["username"].lower()
+            lead = c.execute("SELECT id,status FROM mini_leads WHERE tg_id=? AND username=? COLLATE NOCASE"
+                             " ORDER BY status='new', id LIMIT 1", (tg_id, username)).fetchone()
+            if username in seen or (lead and lead["status"] != "new"):
+                return "duplicate", 0
+            seen.add(username)
+            plan.append((username, item, lead))
+        count = len(plan)
+        pending = c.execute("SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status IN ('queued','sending')",
+                            (tg_id,)).fetchone()[0]
+        if pending + count > max_pending:
+            return "busy", 0
+        if not free and _paid_messages(c, tg_id) < count:
+            return "payment", 0
+        for username, item, lead in plan:
+            _queue_outreach_item(c, tg_id, username, item, lead, text, free)
+        return "queued", count
 
 def selected_lead(tg_id: int, lead_id: int) -> dict | None:
     with _conn() as c:

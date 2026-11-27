@@ -363,7 +363,7 @@ def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
 
 @router.get("/api/search-feed", dependencies=[Depends(require_search_flow)])
 def search_feed(user: dict = Depends(current_user)) -> dict:
-    return store.search_feed(user["tg_id"])
+    return store.search_feed(user["tg_id"], outreach=True, dialogs=messenger_enabled())
 
 
 @router.get("/api/searches/{search_id}", dependencies=[Depends(require_search_flow)])
@@ -375,6 +375,32 @@ def search_results(search_id: int, user: dict = Depends(current_user)) -> dict:
                  for index, item in enumerate(items)]
     return {**{key: search[key] for key in ("id", "kind", "project", "project_kind", "status", "created_at")},
             "items": items}
+
+
+class OutreachRecipient(BaseModel):
+    search_id: int = Field(gt=0)
+    id: int = Field(ge=0, le=100)
+
+
+class OutreachIn(BaseModel):
+    recipients: list[OutreachRecipient] = Field(min_length=1, max_length=MAX_PENDING_TAPS)
+    text: str = Field(min_length=MIN_TEXT_LEN, max_length=1000)
+
+
+@router.post("/api/search-outreach", dependencies=[Depends(require_search_flow)])
+def search_outreach(body: OutreachIn, user: dict = Depends(current_user)) -> dict:
+    text = body.text.strip()
+    if len(text) < MIN_TEXT_LEN:
+        raise HTTPException(400, "Сообщение слишком короткое")
+    status, count = store.enqueue_outreach(user["tg_id"], [(r.search_id, r.id) for r in body.recipients],
+                                           text, MAX_PENDING_TAPS, free=free_mode())
+    if status != "queued":
+        code, detail = {"missing": (404, "Получатель не найден"),
+                        "busy": (429, "В очереди нет места для всей группы"),
+                        "duplicate": (409, "Одному из получателей уже написали или поставили сообщение в очередь"),
+                        "payment": (402, "Недостаточно оплаченных сообщений")}[status]
+        raise HTTPException(code, detail)
+    return {"queued": count}
 
 
 class SearchMessageIn(BaseModel):
