@@ -307,6 +307,9 @@ const SearchFlow = (() => {
     try {
       const feed = await api("search-feed");
       if (!active()) return;
+      let selecting = false;
+      const picked = new Set();
+      const limit = 10;
       function render() {
         const rows = feed[feedKind] || [];
         const channel = S.me.channel;
@@ -314,26 +317,64 @@ const SearchFlow = (() => {
         const tabs = Object.entries(feedLabels).map(([kind, label]) => `
           <button type="button" data-feed-kind="${kind}" class="${kind === feedKind ? "on" : ""}"
             aria-pressed="${kind === feedKind}">${label} ${fmt((feed[kind] || []).length)}</button>`).join("");
+        const eligible = rows.flatMap((item, i) => feedKind === "people" && !item.conversation_id && (!item.outreach || item.outreach === "new") ? [i] : []);
+        const controls = eligible.length ? `<div class="outreach-tools">${selecting ?
+          `<button class="btn soft" id="outreachAll" type="button" ${eligible.length > limit ? "disabled" : ""}>${eligible.every(i => picked.has(i)) ? "Снять выбор" : `Выбрать всех · ${eligible.length}`}</button>` : ""}
+          <button class="btn soft" id="outreachSelect" type="button">${selecting ? "Отмена" : "Выбрать"}</button></div>` : "";
         const cards = rows.map((item, idx) => {
           const people = feedKind === "people";
           const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
           return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
             <div class="grow"><b>${esc(item.name)}</b>${people ? "" : `<small>${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}
               ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small>`}</div>
-            ${people ? `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>` : ""}</article>`;
+            ${!people ? "" : item.conversation_id ? `<button type="button" class="btn soft search-feed-person" data-outreach-chat="${idx}">Диалог</button>` :
+              eligible.includes(idx) ? (selecting ? `<input type="checkbox" class="outreach-check" data-outreach-pick="${idx}" aria-label="Выбрать: ${esc(item.name)}" ${picked.has(idx) ? "checked" : ""}>` :
+                `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>`) :
+              `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`}</article>`;
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}`, rows);
+          ${controls}${selecting && eligible.length > limit ? `<p class="note">Выберите до ${limit} человек за раз.</p>` : ""}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
+          ${selecting && feedKind === "people" ? `<div class="outreach-footer"><button class="btn primary" id="outreachCompose" type="button" ${picked.size ? "" : "disabled"}>Написать · ${picked.size}</button></div>` : ""}`, rows);
         const area = $("searchFlowScreen");
         area.querySelectorAll("[data-feed-kind]").forEach(el => el.onclick = () => {
-          feedKind = el.dataset.feedKind; render();
+          feedKind = el.dataset.feedKind; selecting = false; picked.clear(); render();
           area.querySelector(`[data-feed-kind="${feedKind}"]`)?.focus({preventScroll:true});
         });
         area.querySelectorAll("[data-feed-recipient]").forEach(el => el.onclick = () => {
           const item = rows[Number(el.dataset.feedRecipient)];
-          compose(item.search_id, item);
+          composeRecipients([item]);
         });
+        area.querySelectorAll("[data-outreach-chat]").forEach(el => el.onclick = () => {
+          showTab("chats");
+          openChat(rows[Number(el.dataset.outreachChat)].conversation_id);
+        });
+        area.querySelectorAll("[data-outreach-pick]").forEach(el => el.onchange = () => {
+          const i = Number(el.dataset.outreachPick);
+          if (el.checked && picked.size >= limit) {
+            el.checked = false;
+            toast(`Не больше ${limit} получателей за раз`);
+            return;
+          }
+          if (el.checked) picked.add(i); else picked.delete(i);
+          const confirm = $("outreachCompose");
+          confirm.disabled = !picked.size;
+          confirm.textContent = `Написать · ${picked.size}`;
+        });
+        function updateSelection() {
+          const scroll = area.scrollTop;
+          render();
+          area.scrollTop = scroll;
+        }
+        if ($("outreachSelect")) $("outreachSelect").onclick = () => { selecting = !selecting; picked.clear(); updateSelection(); };
+        if ($("outreachAll")) $("outreachAll").onclick = () => {
+          if (eligible.length > limit) return;
+          const clear = eligible.every(i => picked.has(i));
+          picked.clear();
+          if (!clear) eligible.forEach(i => picked.add(i));
+          updateSelection();
+        };
+        if ($("outreachCompose")) $("outreachCompose").onclick = () => composeRecipients([...picked].map(i => rows[i]));
       }
       render();
     } catch (error) {
@@ -380,7 +421,7 @@ const SearchFlow = (() => {
             '<div class="card empty"><b>Ничего не нашли</b>Попробуйте изменить фильтры.</div>'}`);
         $("searchFlowScreen").querySelectorAll("[data-recipient]").forEach(el => {
           const recipient = result.items.find(item => item.id === Number(el.dataset.recipient));
-          el.onclick = () => compose(result.id, recipient);
+          el.onclick = () => composeRecipients([{...recipient, search_id:result.id}]);
         });
       } catch (error) {
         if (active()) paint("connection", "Не удалось обновить статус", error.message,
@@ -390,44 +431,55 @@ const SearchFlow = (() => {
     await refresh();
   }
 
-  function compose(searchId, recipient) {
-    let text = S.me.channel?.text || "";
-    function topup() { closeSheet(); openTopup(); }
-    function render() {
-      const free = S.me.search_flow.free;
-      if (!free && !S.me.search_flow.balance) {
-        $("sheetBody").innerHTML = `<h2>Первое сообщение</h2><p class="note">Кому: ${esc(recipient.name)}</p>
-          <p class="note">Поиск бесплатный. Чтобы написать человеку, пополните баланс сообщений.</p>`;
-        setMain("Пополнить баланс", topup);
-        return;
-      }
-      $("sheetBody").innerHTML = `<h2>Первое сообщение</h2><p class="note">Кому: ${esc(recipient.name)}</p>
-        <label class="search-field">Текст сообщения<textarea maxlength="1000" id="searchMessage">${esc(text)}</textarea></label>
-        ${free ? "" : '<p class="note">Спишется одно оплаченное сообщение.</p>'}<p class="err" id="searchMessageError" hidden></p>`;
-      const textarea = $("searchMessage");
-      const send = async () => {
-        mainProgress(true);
-        try {
-          const result = await api("searches/" + searchId + "/message", "POST", {recipient:recipient.id, text:text.trim()});
-          S.me.search_flow.balance = result.balance;
-          closeSheet();
-          if (messengerEnabled()) showTab("chats");
-          toast("Сообщение в очереди");
-          refreshMe();
-        } catch (error) {
-          if (S.layer !== "search-message") return;
-          if (!free && error.status === 402) { S.me.search_flow.balance = 0; render(); return; }
-          $("searchMessageError").textContent = error.message;
-          $("searchMessageError").hidden = false;
+  function composeRecipients(recipients) {
+    if (!recipients.length) return;
+    const free = S.me.search_flow.free;
+    const count = recipients.length;
+    const last = load("outreach:last");
+    const example = S.me.channel?.text || "Здравствуйте! Увидел ваш запрос в Telegram. Он ещё актуален? Если да, могу рассказать, чем помочь.";
+    const sheet = $("sheetBody");
+    openSheet("search-message");
+    sheet.innerHTML = `<h2>${count === 1 ? "Первое сообщение" : `Сообщение · ${count} получателям`}</h2>
+      <details ${count === 1 ? "open" : ""}><summary>Получатели · ${count}</summary><ul>${recipients.map(r => `<li>${esc(r.name)}</li>`).join("")}</ul></details>
+      <div class="outreach-tools"><button class="btn soft" id="outreachExample" type="button">${last ? "Последний текст" : "Вставить пример"}</button>
+        <button class="btn soft" id="outreachClear" type="button">Написать с нуля</button></div>
+      <label class="search-field">Текст сообщения<textarea id="outreachText" maxlength="1000" placeholder="Введите сообщение…"></textarea></label>
+      ${count > 1 ? '<p class="note">Все получат один и тот же текст.</p>' : ""}
+      ${free ? "" : `<p class="note">Будет списано сообщений: ${count}.</p>`}<p class="err" id="outreachError" role="alert" hidden></p>`;
+    const field = $("outreachText"), err = $("outreachError");
+    let sending = false;
+    const confirm = () => setMain(`Отправить · ${count}`, send, {enabled: !sending && field.value.trim().length >= 10});
+    async function send() {
+      const text = field.value.trim();
+      if (sending || text.length < 10) return;
+      sending = true;
+      field.readOnly = true;
+      mainProgress(true);
+      err.hidden = true;
+      try {
+        const result = await api("search-outreach", "POST", {recipients:recipients.map(r => ({search_id:r.search_id, id:r.id})), text});
+        remember("outreach:last", text);
+        if (S.me.search_flow) S.me.search_flow.balance = result.balance;
+        if (field.isConnected && S.layer === "search-message") closeSheet();
+        toast(`В очереди: ${result.queued}`);
+        if (S.tab === "collections") collections();
+        refreshMe();
+      } catch (error) {
+        if (field.isConnected && S.layer === "search-message") {
+          err.textContent = error.message;
+          err.hidden = false;
           mainProgress(false);
         }
-      };
-      const sync = () => setMain(free ? "Отправить" : "Отправить за 1 сообщение", send, {enabled:text.trim().length >= 10});
-      textarea.oninput = () => { text = textarea.value; sync(); };
-      sync();
+      } finally {
+        sending = false;
+        field.readOnly = false;
+        if (field.isConnected && S.layer === "search-message") confirm();
+      }
     }
-    openSheet("search-message");
-    render();
+    $("outreachExample").onclick = () => { if (!sending) { field.value = (last || example).slice(0, 1000); confirm(); } };
+    $("outreachClear").onclick = () => { if (!sending) { field.value = ""; field.focus(); confirm(); } };
+    field.oninput = confirm;
+    confirm();
   }
 
   function canGoBack() { return S.tab === "search"; }

@@ -552,7 +552,8 @@ def enqueue_selected(tg_id: int, search_id: int, username: str, text: str, max_p
         item = next((item for item in json.loads(search["items"]) if item["username"] == username), None) if search else None
         if item is None:
             return "missing"
-        lead = c.execute("SELECT id,status FROM mini_leads WHERE tg_id=? AND username=?", (tg_id, username)).fetchone()
+        lead = c.execute("SELECT id,status FROM mini_leads WHERE tg_id=? AND username=? COLLATE NOCASE"
+                         " ORDER BY status='new', id LIMIT 1", (tg_id, username)).fetchone()
         if lead and lead["status"] != "new":
             return "duplicate"
         pending = c.execute("SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status IN ('queued','sending')",

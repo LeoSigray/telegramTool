@@ -400,7 +400,7 @@ def search_outreach(body: OutreachIn, user: dict = Depends(current_user)) -> dic
                         "duplicate": (409, "Одному из получателей уже написали или поставили сообщение в очередь"),
                         "payment": (402, "Недостаточно оплаченных сообщений")}[status]
         raise HTTPException(code, detail)
-    return {"queued": count}
+    return {"queued": count, "balance": store.paid_messages(user["tg_id"]), "limit": MAX_PENDING_TAPS}
 
 
 class SearchMessageIn(BaseModel):

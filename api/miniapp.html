@@ -330,6 +330,10 @@ textarea:focus{border-color:var(--blue)}
 .search-result-types{display:flex;gap:6px}
 .search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
 .search-feed-meta{margin:0}
+.outreach-tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;margin:4px 0}
+.outreach-tools .btn{width:auto;min-height:44px;padding:0 12px;font-size:14px}
+.outreach-check{width:22px;height:22px;flex:none;accent-color:var(--blue)}
+.outreach-footer{position:sticky;bottom:0;padding:6px 0;background:var(--card)}
 .search-feed-person{width:auto;padding:0 12px;font-size:14px;min-height:44px}
 .search-radar-panel{display:grid;gap:18px;justify-items:center;padding:8px 0 20px}
 .search-radar{display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;
@@ -521,7 +525,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=feed-export-1"></script>
+<script src="static/miniapp-search.js?v=outreach-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -1493,16 +1497,18 @@ function renderChats() {
     `<button type="button" role="radio" aria-checked="${f === id}" data-filter="${id}" class="${f === id ? "on" : ""}">${label}${count[id] ? ` · ${count[id]}` : ""}</button>`).join("");
   $("chFilter").querySelectorAll("[data-filter]").forEach((b) => b.onclick = () => { hap("select"); S.chFilter = b.dataset.filter; renderChats(); });
   const list = S.chats.filter((c) => f === "all" || c.replied);
+  if (S.me?.search_flow) list.sort((a, b) => Number(!!b.unread) - Number(!!a.unread) || Number(b.replied) - Number(a.replied));
   if (!list.length) {
     box.innerHTML = f === "replied"
       ? `<div class="empty"><b>${t("Ответов пока нет")}</b>${t("Они появятся здесь, когда кто-то ответит.")}</div>`
-      : `<div class="empty"><b>${t("Пока никому не писали")}</b>${t("Нажмите на большую кнопку: отправленные сообщения и ответы появятся здесь.")}</div>`;
+      : `<div class="empty"><b>${t("Пока никому не писали")}</b>${S.me?.search_flow ? "Напишите человеку из результатов. Здесь появятся отправленные сообщения и ответы." : t("Нажмите на большую кнопку: отправленные сообщения и ответы появятся здесь.")}</div>`;
     return;
   }
   box.innerHTML = `<div class="card list">${list.map((c, i) => {
     const name = c.display_name || (c.username ? "@" + c.username : t("Без имени"));
     const last = (c.last_message_from_me ? t("Вы: ") : "") + (c.last_message_text || "");
-    const mark = c.unread ? '<span class="dot"></span>' : c.replied ? `<span class="pill ok">${esc(t("Ответил"))}</span>` : "";
+    const mark = c.unread ? '<span class="dot"></span>' : c.replied ? `<span class="pill ok">${esc(t("Ответил"))}</span>` :
+      S.me?.search_flow ? '<span class="pill">Ждём ответа</span>' : "";
     return `<button class="row" data-chat="${c.id}" type="button"><span class="ava t${i % 3}">${esc(initials(name))}</span>
       <span class="grow"><span class="name" style="display:block">${esc(name)}</span><span class="sub ${c.unread ? "new" : ""}" style="display:block">${esc(last)}</span></span>
       <span class="meta">${esc(when(c.last_message_at))}${mark}</span></button>`;
@@ -1996,7 +2002,15 @@ async function refreshMe() {
   }
   S.lastFail = fail ? fail.id : null;
   const hasMessenger = messengerEnabled();
-  document.querySelector('[data-tab="chats"]').hidden = !hasMessenger;
+  const dialogsTab = document.querySelector('[data-tab="chats"]');
+  dialogsTab.hidden = !hasMessenger;
+  if (S.me.search_flow) {
+    dialogsTab.querySelector('span').removeAttribute('data-t');
+    dialogsTab.querySelector('span').textContent = 'Диалоги';
+    const heading = $("chats").querySelector('h1');
+    heading.removeAttribute('data-t');
+    heading.textContent = 'Диалоги';
+  }
   if (!hasMessenger && S.tab === "chats") {
     if (S.chatId) closeChat();
     showTab("home");
