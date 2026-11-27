@@ -80,11 +80,11 @@ const SearchFlow = (() => {
     return `<button type="button" class="btn ${style}" id="${id}">${esc(label)}</button>`;
   }
 
-  function display(title, body, backButton = true) {
+  function display(title, body, backButton = true, headerAction = "") {
     const area = $("searchFlowScreen");
     area.innerHTML = `<div class="search-stack"><header class="search-heading">${backButton ?
       `<button id="searchBack" class="backbtn" type="button" aria-label="Назад">${ICON.back}</button>` : ""}
-      <h1 class="title">${esc(title)}</h1></header>${body}</div>`;
+      <h1 class="title">${esc(title)}</h1>${headerAction}</header>${body}</div>`;
     area.scrollTop = 0;
     if ($("searchBack")) $("searchBack").onclick = back;
     syncBack();
@@ -260,12 +260,48 @@ const SearchFlow = (() => {
     return "Найдено " + row.count;
   }
 
+  async function exportResults(kind, items) {
+    if (!items.length) return;
+    const people = kind === "people";
+    const columns = people ? ["Имя"] : ["Название", kind === "groups" ? "Участники" : "Подписчики", "Ссылка"];
+    const rows = items.map(item => people ? [item.name] : [item.name, item.members, item.url]);
+    const cell = value => {
+      const text = String(value ?? "");
+      // Значения из Telegram не должны запускать формулы в таблице.
+      const safe = /^(?:\s*[=+\-@]|[\t\r\n])/.test(text) ? "'" + text : text;
+      return '"' + safe.replace(/"/g, '""') + '"';
+    };
+    const csv = "\ufeff" + [columns, ...rows].map(row => row.map(cell).join(";")).join("\r\n") + "\r\n";
+    const filename = feedLabels[kind].toLowerCase() + ".csv";
+    const mime = "text/csv;charset=utf-8";
+    if (typeof File === "function" && navigator.canShare && navigator.share) {
+      const file = new File([csv], filename, {type:mime});
+      try {
+        if (navigator.canShare({files:[file]})) {
+          await navigator.share({files:[file]});
+          return;
+        }
+      } catch (error) { if (error.name === "AbortError") return; }
+    }
+    const url = URL.createObjectURL(new Blob([csv], {type:mime}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
   async function collections() {
     step = "collections";
     const epoch = ++feedEpoch;
     const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch;
-    function paint(body) {
-      display("Результаты", body, false);
+    function paint(body, rows = []) {
+      display("Результаты", body, false, `<button type="button" class="btn soft search-export" id="searchExport"
+        ${rows.length ? "" : "disabled"}>Экспорт</button>`);
+      const kind = feedKind;
+      $("searchExport").onclick = () => exportResults(kind, rows).catch(() => toast("Не удалось экспортировать результаты"));
     }
     paint('<p class="note">Загружаем результаты…</p>');
     try {
@@ -288,7 +324,7 @@ const SearchFlow = (() => {
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}`);
+          ${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}`, rows);
         const area = $("searchFlowScreen");
         area.querySelectorAll("[data-feed-kind]").forEach(el => el.onclick = () => {
           feedKind = el.dataset.feedKind; render();
