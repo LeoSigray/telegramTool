@@ -188,7 +188,7 @@ async def harvest(client, items, params, store, log, terms=None) -> dict:
             if src.kind == "channel":
                 got = await _harvest_channel(client, src, ent, params, store, since, log, terms)
                 what = "комментариев"
-            elif terms:
+            elif terms and not (getattr(params, "prioritize_saved_sources", False) and "проверенный источник" in src.found_via and src.last_msg_id and src.harvested_at):
                 got = await _harvest_group_targeted(client, src, ent, params, store, since, terms)
                 what = "сообщений"
             else:

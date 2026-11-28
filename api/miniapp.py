@@ -398,7 +398,7 @@ def cancel_search_batch(batch: int, user: dict = Depends(current_user)) -> dict:
 
 @router.get("/api/search-feed", dependencies=[Depends(require_search_flow)])
 def search_feed(user: dict = Depends(current_user)) -> dict:
-    return store.search_feed(user["tg_id"], outreach=True, dialogs=messenger_enabled())
+    return store.search_feed(user["tg_id"], outreach=True, dialogs=messenger_enabled(), live=True)
 
 
 @router.get("/api/searches/{search_id}", dependencies=[Depends(require_search_flow)])

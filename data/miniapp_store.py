@@ -500,7 +500,7 @@ def get_search(tg_id: int, search_id: int) -> dict | None:
 def _card_evidence(item: dict) -> dict:
     raw = item.get("evidence")
     if isinstance(raw, dict) and raw.get("kind") in ("request", "activity"):
-        return {key: raw[key] for key in ("kind", "quote", "source", "at", "url", "member_chats", "active_chats", "confirmed_memberships")
+        return {key: raw[key] for key in ("kind", "quote", "source", "at", "url", "member_chats", "active_chats", "confirmed_memberships", "target_communities", "source_url")
                 if key in raw}
     # Старые строки не отличают цитату от внутренней оценки. Восстанавливаем только явные счётчики.
     match = re.match(r"тёплый: пишет в (\d+) чатах ниши, состоит ещё в (\d+);", item.get("why") or "")
@@ -510,7 +510,7 @@ def _card_evidence(item: dict) -> dict:
     return {}
 
 
-def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) -> dict:
+def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, live: bool = False) -> dict:
     """Лента текущего проекта: повторный прогон не дублирует карточки."""
     feed = {kind: [] for kind in ("people", "groups", "channels")}
     seen = {kind: set() for kind in feed}
@@ -524,10 +524,16 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) ->
             for row in c.execute("SELECT ic.id,ic.username" + _OWNED + " WHERE m.tg_id=? ORDER BY ic.id", (tg_id,)):
                 if row["username"]:
                     threads[row["username"].lstrip("@").lower()] = row["id"]
+        if live:
+            feed["search_active"] = bool(c.execute(
+                "SELECT 1 FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
+                " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
+                " AND s.status IN ('queued','running') LIMIT 1", (tg_id,),
+            ).fetchone())
         rows = c.execute(
             "SELECT s.id,s.kind,s.items FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
             " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
-            " AND s.status='done' ORDER BY s.id DESC LIMIT 100", (tg_id,),
+            " AND (s.status='done' OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id,),
         )
         for row in rows:
             kind = row["kind"]
@@ -567,10 +573,20 @@ def claim_search(*, kinds: set[str] | None = None) -> dict | None:
         return _search_record(row)
 
 
+def publish_search_people(search_id: int, items: list[dict]) -> None:
+    # Вызывающий только дописывает людей: индекс карточки не меняется во время поиска.
+    with _conn() as c:
+        c.execute("UPDATE mini_searches SET items=? WHERE id=? AND kind='people' AND status='running'",
+                  (json.dumps(items, ensure_ascii=False), search_id))
+
+
 def finish_search(search_id: int, items: list[dict] | None) -> None:
     with _conn() as c:
-        c.execute("UPDATE mini_searches SET status=?,items=? WHERE id=? AND status='running'",
-                  ("failed" if items is None else "done", json.dumps(items or [], ensure_ascii=False), search_id))
+        if items is None:
+            c.execute("UPDATE mini_searches SET status='failed' WHERE id=? AND status='running'", (search_id,))
+        else:
+            c.execute("UPDATE mini_searches SET status='done',items=? WHERE id=? AND status='running'",
+                      (json.dumps(items, ensure_ascii=False), search_id))
 
 
 def cancel_search(tg_id: int, search_id: int) -> str | None:
@@ -623,7 +639,7 @@ def enqueue_selected(tg_id: int, search_id: int, username: str, text: str, max_p
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         search = c.execute(
-            "SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND status='done'",
+            "SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND items!='[]'",
             (search_id, tg_id),
         ).fetchone()
         item = next((item for item in json.loads(search["items"]) if item["username"] == username), None) if search else None
@@ -670,7 +686,7 @@ def enqueue_outreach(tg_id: int, recipients: list[tuple[int, int]], text: str, m
         seen, cached, plan = set(), {}, []
         for search_id, idx in recipients:
             if search_id not in cached:
-                row = c.execute("SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND status='done'",
+                row = c.execute("SELECT items FROM mini_searches WHERE id=? AND tg_id=? AND kind='people' AND items!='[]'",
                                 (search_id, tg_id)).fetchone()
                 cached[search_id] = json.loads(row["items"]) if row else []
             items = cached[search_id]

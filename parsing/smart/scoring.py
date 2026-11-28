@@ -73,6 +73,7 @@ class Cand:
     chats_active: int = 0
     chats_member: int = 0
     confirmed_memberships: int = 0
+    target_communities: int = 0
     topic_msgs: int = 0
     member_chats: list = field(default_factory=list)
 

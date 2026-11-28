@@ -239,7 +239,7 @@ class Store:
         rows = self.c.execute(
             "SELECT s.*, z.score AS zscore FROM client_seeds z JOIN sources s ON s.chat_id = z.chat_id"
             " WHERE z.channel=? AND (s.junk_reason IS NULL OR s.junk_reason = '')"
-            " ORDER BY z.score DESC", (channel.lower(),)).fetchall()
+            " ORDER BY s.productive DESC, z.score DESC, z.updated_at DESC", (channel.lower(),)).fetchall()
         return [(self._source_row(r), r["zscore"] or 0.0) for r in rows]
 
     def mark_productive(self, chat_id: int) -> None:

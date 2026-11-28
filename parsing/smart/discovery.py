@@ -616,6 +616,30 @@ def load_saved_seeds(store, state: DiscoveryState, params, log) -> int:
     return n
 
 
+async def saved_seed_queue(client, state, params, log):
+    """Сначала дочитываем немного уже известных источников, не запуская расширение графа."""
+    queue = []
+    cap = min(3, params.source_cap)
+    for z in list(state.seeds.values())[:cap]:
+        src = z["src"]
+        if not src.username or not state.pool._geo_ok(src, None):
+            continue
+        try:
+            ent = await _safe(lambda: client.get_entity(src.username), params, log, src.label())
+        except _Flood:
+            state.stop = True
+            break
+        if ent is None or ent.id != src.chat_id or not state.pool.add(ent, "проверенный источник"):
+            continue
+        z["ent"], z["saved"] = ent, False  # расширять граф можно, ставить на чтение второй раз — нет
+        src.add_via("проверенный источник")
+        queue.append((src, ent))
+    state.queued_total += len(queue)
+    if queue:
+        log.info("источники", f"быстрый старт: {len(queue)} проверенных источников до нового поиска")
+    return queue
+
+
 def _save_hit(store, ch, m, direct: set) -> bool:
     """Сохранить автора найденного сообщения как кандидата. True — если это новый человек.
 

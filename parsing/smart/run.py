@@ -357,7 +357,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                                   f"{len(read)} уже прочитанных источников, без нового поиска")
         else:
             from .discovery import (build_queries, discover_round, graph_round, load_saved_seeds,
-                                    start_discovery)
+                                    saved_seed_queue, start_discovery)
             from .harvest import harvest
             # для локальной ниши чаты обязаны упоминать место: город в названии или описании
             geo_terms = ([profile.geo] + list(profile.geo_terms)) if getattr(profile, "geo", "") else None
@@ -367,6 +367,9 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                 log.info("источники", f"зёрна клиента сброшены: удалено {store.clear_seeds(params.channel)}")
             if params.graph and not params.reset_seeds:
                 load_saved_seeds(store, state, params, log)
+                if params.prioritize_saved_sources:
+                    queue.extend(await saved_seed_queue(client, state, params, log))
+                    report.extend(src for src, _ in queue)
 
         async def take_queries() -> list:
             """Следующая порция запросов; если пул кончился, просим нейросеть новые."""

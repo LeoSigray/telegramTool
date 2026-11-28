@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from api import miniapp_parse as parser
 from data import miniapp_store as store
@@ -13,13 +13,18 @@ from datetime import datetime, timezone
 
 
 class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
-    def test_warm_public_message_keeps_full_text_and_private_message_is_not_exposed(self):
+    def test_warm_has_source_without_quote_and_direct_request_keeps_full_text(self):
         text = 'Первая строка\n' + 'Детали ' * 90 + 'конец'
         msg = Message(1, 5, datetime.now(timezone.utc), 2, 'user', text)
         candidate = NS(kind='warm', msg=msg, source=Source(chat_id=1, username='public_chat'))
         evidence = parser._lead_evidence(candidate)
-        self.assertEqual((evidence['kind'], evidence['quote'], evidence['url']),
-                         ('activity', text, 'https://t.me/public_chat/5'))
+        self.assertEqual((evidence['kind'], evidence['source_url'], evidence['target_communities']),
+                         ('activity', 'https://t.me/public_chat', 1))
+        self.assertNotIn('quote', evidence)
+        candidate.target_communities = 2
+        self.assertNotIn('source_url', parser._lead_evidence(candidate))
+        candidate.kind = 'hot'
+        self.assertEqual(parser._lead_evidence(candidate)['quote'], text)
         candidate.source = Source(chat_id=1)
         self.assertNotIn('quote', parser._lead_evidence(candidate))
 
@@ -38,6 +43,18 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
             parser._collect_people([person('activity', 0), person('member', 2)], params, items, 5)
         self.assertEqual(list(items), ['member'])
         self.assertEqual(items['member']['evidence']['confirmed_memberships'], 2)
+
+    async def test_saved_sources_are_enqueued_before_discovery_with_same_identity(self):
+        from parsing.smart.discovery import saved_seed_queue
+        sources = [Source(chat_id=n, username=f'group_{n}') for n in (1, 2, 3)]
+        state = NS(seeds={s.chat_id: {'src': s, 'saved': True} for s in sources}, queued_total=0,
+                   pool=NS(_geo_ok=Mock(side_effect=(True, False, True)), add=Mock(return_value=True)))
+        client = NS(get_entity=AsyncMock(side_effect=(NS(id=1), NS(id=999))))
+        result = await saved_seed_queue(client, state, NS(source_cap=3), Mock())
+        self.assertEqual([src.chat_id for src, _ in result], [1])
+        self.assertEqual(state.queued_total, 1)
+        self.assertFalse(state.seeds[1]['saved'])
+        self.assertEqual(client.get_entity.await_count, 2)
 
     async def test_people_read_window_handles_old_clients_and_explicit_freshness(self):
         cases = [({'days': 1, 'freshness_hours': 0}, 30),

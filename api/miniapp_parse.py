@@ -131,7 +131,14 @@ def _lead_evidence(candidate) -> dict:
     if members:
         evidence["member_chats"] = members
     # Из закрытых источников показываем только сигнал, без текста, имени и ссылки.
-    if getattr(msg, "msg_id", 0) and getattr(msg, "text", "") and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or ""):
+    public = re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or "")
+    communities = getattr(candidate, "target_communities", 0) or (1 if source else 0)
+    if not request and communities:
+        evidence["target_communities"] = communities
+        if communities == 1 and public:
+            evidence["source"] = (source.title or source.username)[:100]
+            evidence["source_url"] = source.link()
+    if request and getattr(msg, "text", "") and public:
         evidence["quote"] = msg.text.strip()
         evidence["source"] = (source.title or source.username)[:100]
         evidence["url"] = msg.link(source)
@@ -195,7 +202,9 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
     (по мере нахождения, а не в конце). Возвращает, сколько нашли."""
     tg = user["tg_id"]
     tried: set[str] = set()
-    got = 0
+    got = len(items) if items is not None else 0
+    if got >= need:
+        return got
     completed = False
     profile_error = None
     for _ in range(ACCOUNT_TRIES):
@@ -232,10 +241,13 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
                 params.max_minutes = _search_minutes(search)
                 params.days = _people_read_days(filters)
+                params.prioritize_saved_sources = True
                 params.min_confirmed_memberships = filters.get("min_chats", 0)
                 params.languages = filters["language"]
                 if filters["requests_only"]:
                     params.warm = False
+                    if not params.min_confirmed_memberships:
+                        params.members = False
                 params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
 
             def on_found(people: list) -> None:
@@ -243,13 +255,17 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 if search is None:
                     got += _take(tg, people, need, got)
                 elif search["kind"] == "people":
+                    before = len(items)
                     _collect_people(people, search, items, need)
                     got = len(items)
+                    if got > before:
+                        store.publish_search_people(search["id"], list(items.values()))
 
             log.info("[miniapp-parse] ищем %d чел.: %s %r через %s (покупатель %s)",
                      need - got, user.get("channel_kind"), params.topic or params.channel, name, tg)
             try:
-                await run_smart_parse(params, client=client, echo=False, on_found=on_found, on_people=on_found,
+                await run_smart_parse(params, client=client, echo=False, on_found=on_found,
+                                      on_people=on_found if search is None else None,
                                       handle_signals=False)
                 completed = True
             except asyncio.CancelledError:
@@ -356,7 +372,8 @@ def _search_minutes(search: dict) -> float:
 
 
 async def _run_search(search: dict) -> None:
-    items = {}
+    items = {item["username"].casefold(): item for item in search.get("items", [])
+             if search["kind"] == "people" and item.get("username")}
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
         async with asyncio.timeout(_search_minutes(search) * 60):

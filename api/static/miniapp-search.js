@@ -341,7 +341,7 @@ const SearchFlow = (() => {
       cancel.disabled = !job.id || job.canceling;
       cancel.onclick = cancelHomeSearch;
       $("hint").textContent = job.error || (job.canceling ? "Отменяем поиск…" :
-        job.phase === "running" ? "Идёт поиск" : job.phase === "queued" ? "В очереди" : "Запускаем поиск…");
+        job.phase === "running" ? (job.count ? `Уже найдено ${fmt(job.count)} · в «Результатах»` : "Идёт поиск") : job.phase === "queued" ? "В очереди" : "Запускаем поиск…");
     } else if (homeNotice) $("hint").textContent = homeNotice;
   }
 
@@ -369,6 +369,7 @@ const SearchFlow = (() => {
       return false;
     }
     job.phase = running ? "running" : "queued";
+    job.count = count;
     if (!job.canceling) job.error = "";
     return true;
   }
@@ -464,6 +465,15 @@ const SearchFlow = (() => {
 
   function personEvidence(evidence, index, open) {
     if (!evidence) return '<p class="note person-no-evidence">Контекст этого результата не сохранён</p>';
+    if (evidence.kind !== "request") {
+      const count = evidence.target_communities || Math.max(evidence.confirmed_memberships || 0,
+        (evidence.active_chats || 0) + (evidence.member_chats || 0));
+      const url = /^https:\/\/t\.me\/[a-z][a-z0-9_]{3,31}$/i.test(evidence.source_url || "") ? evidence.source_url : "";
+      const signal = count > 1 ? `Целевых сообществ: <b>${fmt(count)}</b>` :
+        url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(evidence.source || "Источник")} ↗</a>` :
+        count === 1 ? "Одно целевое сообщество · публичная ссылка недоступна" : "Источник не сохранён";
+      return `<div class="person-evidence"><span class="person-tag">Активность в нише</span><p class="person-source">${signal}</p></div>`;
+    }
     const request = evidence.kind === "request";
     const date = evidence.at && Number.isFinite(Date.parse(evidence.at)) ? when(evidence.at) : "";
     const source = [evidence.source, date].filter(Boolean).map(esc).join(" · ");
@@ -489,7 +499,7 @@ const SearchFlow = (() => {
     }
     paint('<p class="note">Загружаем результаты…</p>');
     try {
-      const feed = await api("search-feed");
+      let feed = await api("search-feed");
       if (!active()) return;
       let selecting = false;
       const picked = new Set();
@@ -592,6 +602,25 @@ const SearchFlow = (() => {
         if ($("outreachCompose")) $("outreachCompose").onclick = () => { if (picked.size) composeRecipients([...picked].map(i => rows[i])); };
       }
       render();
+      async function refreshLiveFeed() {
+        if (!active()) return;
+        if (selecting || S.layer) { setTimeout(refreshLiveFeed, 2300); return; }
+        try {
+          const next = await api("search-feed");
+          if (!active()) return;
+          if (selecting || S.layer) { setTimeout(refreshLiveFeed, 2300); return; }
+          if (JSON.stringify(next) !== JSON.stringify(feed)) {
+            const area = $("searchFlowScreen"), scroll = area.scrollTop;
+            const keys = new Set([...expanded].map(i => feed.people[i]).filter(Boolean).map(x => `${x.search_id}:${x.id}`));
+            feed = next;
+            expanded.clear();
+            feed.people.forEach((x, i) => { if (keys.has(`${x.search_id}:${x.id}`)) expanded.add(i); });
+            render(); area.scrollTop = scroll;
+          }
+        } catch { /* Следующий запрос: показываем уже полученную выдачу. */ }
+        if (active() && feed.search_active) setTimeout(refreshLiveFeed, 2300);
+      }
+      if (feed.search_active) setTimeout(refreshLiveFeed, 2300);
     } catch (error) {
       if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>${button("retrySearchFeed", "Повторить", "soft")}`);
       if (active()) $("retrySearchFeed").onclick = collections;
