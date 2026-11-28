@@ -8,9 +8,21 @@ from unittest.mock import patch
 from api import miniapp_parse as parser
 from data import miniapp_store as store
 from parsing.smart.interest import confirmed_memberships
+from parsing.smart.models import Message, Source
+from datetime import datetime, timezone
 
 
 class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
+    def test_warm_public_message_keeps_full_text_and_private_message_is_not_exposed(self):
+        text = 'Первая строка\n' + 'Детали ' * 90 + 'конец'
+        msg = Message(1, 5, datetime.now(timezone.utc), 2, 'user', text)
+        candidate = NS(kind='warm', msg=msg, source=Source(chat_id=1, username='public_chat'))
+        evidence = parser._lead_evidence(candidate)
+        self.assertEqual((evidence['kind'], evidence['quote'], evidence['url']),
+                         ('activity', text, 'https://t.me/public_chat/5'))
+        candidate.source = Source(chat_id=1)
+        self.assertNotIn('quote', parser._lead_evidence(candidate))
+
     def test_graph_counts_confirmed_discussions_once(self):
         sources = {1: NS(kind="group"), 2: NS(kind="channel", linked_chat_id=1),
                    3: NS(kind="group"), 4: NS(kind="channel", linked_chat_id=0)}

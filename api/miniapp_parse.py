@@ -131,8 +131,8 @@ def _lead_evidence(candidate) -> dict:
     if members:
         evidence["member_chats"] = members
     # Из закрытых источников показываем только сигнал, без текста, имени и ссылки.
-    if request and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or ""):
-        evidence["quote"] = " ".join((msg.text or "").split())[:220]
+    if getattr(msg, "msg_id", 0) and getattr(msg, "text", "") and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or ""):
+        evidence["quote"] = msg.text.strip()
         evidence["source"] = (source.title or source.username)[:100]
         evidence["url"] = msg.link(source)
         if msg.date:

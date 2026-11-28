@@ -100,7 +100,7 @@ h1.title{margin:4px 4px 16px;font-size:34px;line-height:41px;font-weight:700;let
 
 /* Нижняя панель */
 .tabs{position:fixed;z-index:5;left:16px;right:16px;bottom:calc(var(--safe-bottom) + 16px);height:64px;border-radius:32px;padding:6px;display:flex;gap:4px}
-.tabs[hidden]{display:none}
+.tabs[hidden],body:has(#searchFlowScreen:not([hidden]) .outreach-footer) #tabs{display:none}
 .tab{flex:1;border:0;background:none;border-radius:26px;color:var(--ink2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative;cursor:pointer}
 .tab svg{width:24px;height:24px}
 .tab span{font-size:12px;line-height:14px;font-weight:600}
@@ -340,7 +340,15 @@ textarea:focus{border-color:var(--blue)}
 .outreach-editor-heading{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:12px}
 .outreach-editor-heading h2{margin:0;overflow-wrap:anywhere}
 .outreach-editor-heading .btn{flex:none;width:auto;min-height:44px;padding:0 11px;font-size:13px}
-.outreach-footer{position:sticky;bottom:0;padding:6px 0;background:var(--card)}
+#searchFlowScreen:has(.outreach-footer){padding-bottom:calc(var(--safe-bottom) + 104px)}
+.people-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--ink2);font-size:13px}
+.people-action,.person-expand{background:none;border:0;color:var(--blue-ink);font:inherit;font-weight:650;min-height:44px;padding:0 8px;cursor:pointer}
+.people-action:focus-visible,.person-expand:focus-visible{outline:2px solid var(--blue);outline-offset:1px;border-radius:8px}
+.outreach-footer{position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-bottom) + 12px);width:min(calc(100% - 32px),550px);display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:6px;padding:8px 10px;box-shadow:0 8px 28px var(--shadow)}
+.outreach-footer #outreachPickedCount{font-size:13px;text-align:center;color:var(--ink2);white-space:nowrap}
+.outreach-footer .btn{width:auto;min-height:44px;padding:0 14px;font-size:14px}
+.outreach-footer .btn:disabled{background:var(--line);color:var(--ink2);box-shadow:none;opacity:1}
+body:has(#sheet.on) .outreach-footer{visibility:hidden}
 .search-feed-person{width:auto;padding:0 12px;font-size:14px;min-height:44px}
 .search-radar-panel{display:grid;gap:18px;justify-items:center;padding:8px 0 20px}
 .search-radar{display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;
@@ -438,7 +446,10 @@ fieldset.filter-block{border:0;padding-inline:0}
 .person-evidence{display:grid;gap:7px;justify-items:start;min-width:0}
 .person-tag{padding:4px 8px;border-radius:8px;background:var(--line);font-size:11px;font-weight:700;color:var(--ink2)}
 .person-tag.request{background:var(--blue-soft);color:var(--blue-ink)}
-.person-evidence blockquote{margin:0;padding:7px 0 7px 10px;border-inline-start:2px solid var(--blue);font-size:15px;line-height:1.4;overflow-wrap:anywhere;max-width:100%}
+.person-evidence blockquote{margin:0;padding-inline-start:10px;border-inline-start:2px solid var(--blue);font-size:15px;line-height:1.4;overflow-wrap:anywhere;white-space:pre-wrap;width:100%;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.person-evidence blockquote.expanded{display:block;overflow:visible}
+.person-expand{min-height:30px;padding:0 4px;font-size:13px;margin-top:-2px}
+.person-expand[hidden]{display:none}
 .person-source,.person-counts,.person-no-evidence{margin:0;font-size:12px;color:var(--ink2);overflow-wrap:anywhere}
 .person-source a{color:var(--blue-ink)}
 .person-counts{display:flex;flex-wrap:wrap;gap:5px 12px}
@@ -600,7 +611,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=people-membership-1"></script>
+<script src="static/miniapp-search.js?v=people-cards-3"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -2028,7 +2039,7 @@ document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () 
 
 function syncBack() {
   if (DEMO || !tg.BackButton) return;
-  if ((S.layer && !locked()) || S.chatId || S.support || S.opsOpen || S.opsUid ||
+  if ((S.layer && !locked()) || (S.tab === "collections" && $("outreachCancelSelection")) || S.chatId || S.support || S.opsOpen || S.opsUid ||
       (S.me?.search_flow && SearchFlow.canGoBack())) tg.BackButton.show(); else tg.BackButton.hide();
 }
 function goBack() {
@@ -2042,6 +2053,7 @@ function goBack() {
     S.chan.stage = "ready"; renderChannel(); return;
   }
   if (S.layer) { closeSheet(); return; }
+  if (S.tab === "collections" && $("outreachCancelSelection")) { $("outreachCancelSelection").click(); return; }
   if (S.chatId) closeChat();
   else if (S.me?.search_flow && SearchFlow.canGoBack()) SearchFlow.back();
 }

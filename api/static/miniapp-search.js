@@ -462,7 +462,7 @@ const SearchFlow = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  function personEvidence(evidence) {
+  function personEvidence(evidence, index, open) {
     if (!evidence) return '<p class="note person-no-evidence">Контекст этого результата не сохранён</p>';
     const request = evidence.kind === "request";
     const date = evidence.at && Number.isFinite(Date.parse(evidence.at)) ? when(evidence.at) : "";
@@ -471,7 +471,8 @@ const SearchFlow = (() => {
     const counts = [[evidence.active_chats, "Писал в чатах ниши"], [evidence.confirmed_memberships, "Подтверждённых сообществ"], [evidence.confirmed_memberships ? 0 : evidence.member_chats, evidence.active_chats ? "Состоит ещё в чатах ниши" : "Состоит в чатах ниши"]]
       .filter(([n]) => Number.isInteger(n) && n > 0).map(([n, label]) => `<span>${label}: <b>${fmt(n)}</b></span>`).join("");
     return `<div class="person-evidence"><span class="person-tag ${request ? "request" : ""}">${request ? "Прямой запрос" : "Активность в нише"}</span>
-      ${request && evidence.quote ? `<blockquote>${esc(evidence.quote)}</blockquote>` : ""}
+      ${evidence.quote ? `<blockquote id="person-quote-${index}" class="person-quote${open ? " expanded" : ""}">${esc(evidence.quote)}</blockquote>
+        <button type="button" class="person-expand" data-person-expand="${index}" aria-controls="person-quote-${index}" aria-expanded="${open}" ${open ? "" : "hidden"}>${open ? "Скрыть" : "…ещё"}</button>` : ""}
       ${source ? `<p class="person-source">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${source} ↗</a>` : source}</p>` : ""}
       ${counts ? `<div class="person-counts">${counts}</div>` : ""}</div>`;
   }
@@ -492,6 +493,7 @@ const SearchFlow = (() => {
       if (!active()) return;
       let selecting = false;
       const picked = new Set();
+      const expanded = new Set();
       const limit = 10;
       function render() {
         const rows = feed[feedKind] || [];
@@ -501,16 +503,16 @@ const SearchFlow = (() => {
           <button type="button" data-feed-kind="${kind}" class="${kind === feedKind ? "on" : ""}"
             aria-pressed="${kind === feedKind}">${label} ${fmt((feed[kind] || []).length)}</button>`).join("");
         const eligible = rows.flatMap((item, i) => feedKind === "people" && !item.conversation_id && (!item.outreach || item.outreach === "new") ? [i] : []);
-        const controls = eligible.length ? `<div class="outreach-tools">${selecting ?
-          `<button class="btn soft" id="outreachAll" type="button" ${eligible.length > limit ? "disabled" : ""}>${eligible.every(i => picked.has(i)) ? "Снять выбор" : `Выбрать всех · ${eligible.length}`}</button>` : ""}
-          <button class="btn soft" id="outreachSelect" type="button">${selecting ? "Отмена" : "Выбрать"}</button></div>` : "";
+        const controls = eligible.length ? `<div class="people-toolbar"><span>${selecting ? "Кому написать" : "Люди по вашей нише"}</span>
+          ${selecting ? (eligible.length <= limit ? `<button class="people-action" id="outreachAll" type="button">Выбрать всех</button>` : `<small>До ${limit} за раз</small>`) :
+            '<button class="people-action" id="outreachSelect" type="button">Выбрать</button>'}</div>` : "";
         const cards = rows.map((item, idx) => {
           if (feedKind === "people") {
             const action = item.conversation_id ? `<button type="button" class="btn soft search-feed-person" data-outreach-chat="${idx}">Диалог</button>` :
               eligible.includes(idx) ? (selecting ? `<input type="checkbox" class="outreach-check" data-outreach-pick="${idx}" aria-label="Выбрать: ${esc(item.name)}" ${picked.has(idx) ? "checked" : ""}>` :
                 `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>`) :
               `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`;
-            return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence)}</article>`;
+            return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence, idx, expanded.has(idx))}</article>`;
           }
           const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
           return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
@@ -519,9 +521,35 @@ const SearchFlow = (() => {
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${controls}${selecting && eligible.length > limit ? `<p class="note">Выберите до ${limit} человек за раз.</p>` : ""}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
-          ${selecting && feedKind === "people" ? `<div class="outreach-footer"><button class="btn primary" id="outreachCompose" type="button" ${picked.size ? "" : "disabled"}>Написать · ${picked.size}</button></div>` : ""}`, rows);
+          ${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
+          ${selecting && feedKind === "people" ? `<div class="outreach-footer card" aria-label="Действия с выбранными людьми">
+            <button class="people-action" id="outreachCancelSelection" type="button">Отмена</button>
+            <span id="outreachPickedCount" aria-live="polite"></span>
+            <button class="btn primary" id="outreachCompose" type="button">Написать</button></div>` : ""}`, rows);
         const area = $("searchFlowScreen");
+        area.querySelectorAll("[data-person-expand]").forEach(el => {
+          const index = Number(el.dataset.personExpand);
+          const quote = $("person-quote-" + index);
+          const sync = () => { el.hidden = !expanded.has(index) && quote.scrollHeight <= quote.clientHeight + 1; };
+          sync();
+          el.onclick = () => {
+            const open = !expanded.has(index);
+            if (open) expanded.add(index); else expanded.delete(index);
+            quote.classList.toggle("expanded", open);
+            el.setAttribute("aria-expanded", String(open));
+            el.textContent = open ? "Скрыть" : "…ещё";
+            if (!open && el.getBoundingClientRect().top < area.getBoundingClientRect().top + 16)
+              quote.scrollIntoView({block:"center"});
+            sync();
+          };
+        });
+        function updateSelectionActions() {
+          if (!selecting) return;
+          $("outreachCompose").disabled = !picked.size;
+          $("outreachPickedCount").textContent = `${picked.size} из ${Math.min(eligible.length, limit)}`;
+          if ($("outreachAll")) $("outreachAll").textContent = eligible.every(i => picked.has(i)) ? "Снять выбор" : "Выбрать всех";
+        }
+        updateSelectionActions();
         area.querySelectorAll("[data-feed-kind]").forEach(el => el.onclick = () => {
           feedKind = el.dataset.feedKind; selecting = false; picked.clear(); render();
           area.querySelector(`[data-feed-kind="${feedKind}"]`)?.focus({preventScroll:true});
@@ -542,16 +570,18 @@ const SearchFlow = (() => {
             return;
           }
           if (el.checked) picked.add(i); else picked.delete(i);
-          const confirm = $("outreachCompose");
-          confirm.disabled = !picked.size;
-          confirm.textContent = `Написать · ${picked.size}`;
+          updateSelectionActions();
         });
         function updateSelection() {
           const scroll = area.scrollTop;
           render();
           area.scrollTop = scroll;
         }
-        if ($("outreachSelect")) $("outreachSelect").onclick = () => { selecting = !selecting; picked.clear(); updateSelection(); };
+        if ($("outreachSelect")) $("outreachSelect").onclick = () => { selecting = true; picked.clear(); updateSelection(); };
+        if ($("outreachCancelSelection")) $("outreachCancelSelection").onclick = () => {
+          selecting = false; picked.clear(); updateSelection();
+          $("outreachSelect")?.focus({preventScroll:true});
+        };
         if ($("outreachAll")) $("outreachAll").onclick = () => {
           if (eligible.length > limit) return;
           const clear = eligible.every(i => picked.has(i));
@@ -559,7 +589,7 @@ const SearchFlow = (() => {
           if (!clear) eligible.forEach(i => picked.add(i));
           updateSelection();
         };
-        if ($("outreachCompose")) $("outreachCompose").onclick = () => composeRecipients([...picked].map(i => rows[i]));
+        if ($("outreachCompose")) $("outreachCompose").onclick = () => { if (picked.size) composeRecipients([...picked].map(i => rows[i])); };
       }
       render();
     } catch (error) {
