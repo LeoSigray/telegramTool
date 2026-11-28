@@ -54,7 +54,7 @@ const SearchFlow = (() => {
     if (kind === "people") {
       const hours = saved.freshness_hours ?? 168;
       return {kind, freshness_hours:hours, days:hours ? Math.ceil(hours / 24) : 30, requests_only:saved.requests_only ?? true,
-        language:saved.language || "ru", keywords:saved.keywords || ""};
+        language:saved.language || "ru", keywords:saved.keywords || "", min_chats:Number.isInteger(saved.min_chats) && saved.min_chats >= 0 && saved.min_chats <= 12 ? saved.min_chats : 0};
     }
     return {kind, keywords:saved.keywords || "", source_days:saved.source_days ?? (kind === "groups" ? 7 : 30),
       min_members:saved.source_days === undefined ? 0 : (saved.min_members || 0),
@@ -132,6 +132,7 @@ const SearchFlow = (() => {
       const summary = id === "people" ? [f.freshness_hours ? (f.freshness_hours === 24 ? "за 24 часа" : `за ${Math.ceil(f.freshness_hours/24)} дн.`) : "без ограничения"] :
         [f.source_days ? `активность за ${f.source_days} дн.` : "любая активность"];
       if (id === "people" && f.requests_only) summary.unshift("прямые запросы");
+      if (f.min_chats) summary.push(`сообществ от ${fmt(f.min_chats)}`);
       if (f.city) summary.push(f.city);
       if (f.min_members) summary.push(`от ${fmt(f.min_members)}`);
       if (f.comments_only) summary.push("с комментариями");
@@ -253,7 +254,7 @@ const SearchFlow = (() => {
   }
 
   function filterLabels(mode) {
-    if (mode === "people") return {freshness_hours:["Свежесть", "Свежесть запроса"], requests_only:["Прямые запросы", "Только прямые запросы"]};
+    if (mode === "people") return {freshness_hours:["Свежесть", "Свежесть запроса"], requests_only:["Прямые запросы", "Только прямые запросы"], min_chats:["Сообщества", "Минимум целевых сообществ"]};
     return mode === "groups" ? {keywords:["Ключевые слова", "Ключевые слова"],city:["Город", "Город"],source_days:["Активность", "Активность чата"]} :
       {keywords:["Ключевые слова", "Ключевые слова"],min_members:["Подписчики", "Минимум подписчиков"],source_days:["Активность", "Последняя публикация"]};
   }
@@ -270,7 +271,8 @@ const SearchFlow = (() => {
       return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
     }
     const audience = choices("freshness_hours", "Свежесть запроса", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Считаем по дате сообщения. «Любая» ищет в стандартном окне без дополнительного фильтра.") +
-      toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.");
+      toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.") +
+      `<label class="search-field filter-block">Минимум целевых сообществ<input name="people-min_chats" class="field" type="number" inputmode="numeric" min="0" max="12" step="1" required value="${config.min_chats}"><small>0 — выключено. Считаем участие по доступным спискам. У каналов проверяем чаты обсуждений, а не подписчиков.</small></label>`;
     const keywords = `<label class="search-field filter-block">Ключевые слова<input name="${mode}-keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
     const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Укажите город явно для локальной выборки.</small></label>`;
     const minimum = `<label class="search-field filter-block">${groups ? "Минимум участников" : "Минимум подписчиков"}<input name="${mode}-min_members" class="field" type="number" inputmode="numeric" min="0" max="500000" value="${config.min_members ?? 0}"><small>0 — без ограничения.</small></label>`;
@@ -306,7 +308,7 @@ const SearchFlow = (() => {
         const mode = config.kind;
         const get = field => data.get(`${mode}-${field}`);
         const has = field => data.has(`${mode}-${field}`);
-        const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), requests_only:has("requests_only")} :
+        const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), requests_only:has("requests_only"), min_chats:Number(get("min_chats"))} :
           {...config, keywords:String(get("keywords") || "").trim(), city:String(get("city") || "").trim(),
             source_days:Number(get("source_days")), min_members:Number(get("min_members") || 0), comments_only:has("comments_only")};
         remember("filters:" + mode, next);
@@ -466,7 +468,7 @@ const SearchFlow = (() => {
     const date = evidence.at && Number.isFinite(Date.parse(evidence.at)) ? when(evidence.at) : "";
     const source = [evidence.source, date].filter(Boolean).map(esc).join(" · ");
     const url = /^https:\/\/t\.me\/[a-z][a-z0-9_]{3,31}\/\d+(?:\?comment=\d+)?$/i.test(evidence.url || "") ? evidence.url : "";
-    const counts = [[evidence.active_chats, "Писал в чатах ниши"], [evidence.member_chats, evidence.active_chats ? "Состоит ещё в чатах ниши" : "Состоит в чатах ниши"]]
+    const counts = [[evidence.active_chats, "Писал в чатах ниши"], [evidence.confirmed_memberships, "Подтверждённых сообществ"], [evidence.confirmed_memberships ? 0 : evidence.member_chats, evidence.active_chats ? "Состоит ещё в чатах ниши" : "Состоит в чатах ниши"]]
       .filter(([n]) => Number.isInteger(n) && n > 0).map(([n, label]) => `<span>${label}: <b>${fmt(n)}</b></span>`).join("");
     return `<div class="person-evidence"><span class="person-tag ${request ? "request" : ""}">${request ? "Прямой запрос" : "Активность в нише"}</span>
       ${request && evidence.quote ? `<blockquote>${esc(evidence.quote)}</blockquote>` : ""}

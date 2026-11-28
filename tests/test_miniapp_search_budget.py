@@ -2,13 +2,31 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from api import miniapp_parse as parser
 from data import miniapp_store as store
+from parsing.smart.interest import confirmed_memberships
 
 
 class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
+    def test_graph_counts_confirmed_discussions_once(self):
+        sources = {1: NS(kind="group"), 2: NS(kind="channel", linked_chat_id=1),
+                   3: NS(kind="group"), 4: NS(kind="channel", linked_chat_id=0)}
+        self.assertEqual(confirmed_memberships({1, 2, 3, 4, 7}, sources), 2)
+
+    def test_activity_alone_does_not_pass_membership_filter(self):
+        params = {"id": 4, "filters": {"requests_only": False, "min_chats": 2}}
+        def person(username, memberships):
+            return NS(author=NS(name=username, username=username), msg=NS(date=None, msg_id=0, sender_id=1),
+                      kind="warm", chats_member=0, chats_active=3, confirmed_memberships=memberships)
+        items = {}
+        with patch.object(parser.an, 'already_contacted', return_value=set()), patch.object(parser.an, 'is_suppressed', return_value=False):
+            parser._collect_people([person('activity', 0), person('member', 2)], params, items, 5)
+        self.assertEqual(list(items), ['member'])
+        self.assertEqual(items['member']['evidence']['confirmed_memberships'], 2)
+
     async def test_people_read_window_handles_old_clients_and_explicit_freshness(self):
         cases = [({'days': 1, 'freshness_hours': 0}, 30),
                  ({'days': 1, 'freshness_hours': 24}, 1),

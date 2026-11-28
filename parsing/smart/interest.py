@@ -193,6 +193,20 @@ def _warm_cand(uid, st: PersonStats, author, sources: dict, weights: dict, now):
     return c
 
 
+def confirmed_memberships(member_ids: set, sources: dict) -> int:
+    """Считаем только списки участников; канал и его обсуждение — один источник."""
+    groups = set()
+    for chat_id in member_ids:
+        source = sources.get(chat_id)
+        if source is None:
+            continue
+        if source.kind == "group":
+            groups.add(chat_id)
+        elif source.kind == "channel" and source.linked_chat_id:
+            groups.add(source.linked_chat_id)
+    return len(groups)
+
+
 def score_all(cands: list, stats: dict, weights: dict, sources: dict, lex, params, now):
     """Итоговый интерес. Возвращает (по убыванию интереса, отсеянные продавцы)."""
     ranked, sellers = [], []
@@ -213,6 +227,7 @@ def score_all(cands: list, stats: dict, weights: dict, sources: dict, lex, param
         c.affinity = aff
         c.chats_active = len(st.active)
         c.chats_member = len(st.member - st.active)
+        c.confirmed_memberships = confirmed_memberships(st.member, sources)
         c.topic_msgs = st.topic_msgs
         c.member_chats = sorted(sources[ch].label() for ch in st.member - st.active if ch in sources)
         dm = lex.decision_maker.find(bio_lem) if bio_lem else []

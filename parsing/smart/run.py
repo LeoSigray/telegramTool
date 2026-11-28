@@ -538,6 +538,11 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             prep.dropped.extend(sellers)
             log.step("Отсеяно похожих на продавцов (по рекламе, LLM, био)", len(sellers))
             scoring.describe_people(ranked, messages, prep.cands, sources)
+            if params.min_confirmed_memberships:
+                qualified = [c for c in ranked if c.confirmed_memberships >= params.min_confirmed_memberships]
+                log.info("отбор", f"минимум подтверждённых сообществ {params.min_confirmed_memberships}: "
+                         f"прошли {len(qualified)} из {len(ranked)}")
+                ranked = qualified
             all_u = [c for c in ranked if c.author and c.author.username]
             no_u = [c for c in ranked if not (c.author and c.author.username) and c.eligible
                     and c.interest >= params.min_interest]

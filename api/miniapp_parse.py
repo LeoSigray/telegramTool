@@ -123,6 +123,9 @@ def _lead_evidence(candidate) -> dict:
     members = getattr(candidate, "chats_member", 0)
     request = getattr(candidate, "kind", "") == "hot" and bool(getattr(msg, "msg_id", 0))
     evidence = {"kind": "request" if request else "activity"}
+    confirmed = getattr(candidate, "confirmed_memberships", 0)
+    if confirmed:
+        evidence["confirmed_memberships"] = confirmed
     if active:
         evidence["active_chats"] = active
     if members:
@@ -229,6 +232,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
                 params.max_minutes = _search_minutes(search)
                 params.days = _people_read_days(filters)
+                params.min_confirmed_memberships = filters.get("min_chats", 0)
                 params.languages = filters["language"]
                 if filters["requests_only"]:
                     params.warm = False
@@ -279,7 +283,7 @@ def _collect_people(people: list, search: dict, items: dict, limit: int) -> None
     matched = [person for person in people if
                fresh_enough(person.msg.date, filters.get("freshness_hours", 0)) and
                (not filters["requests_only"] or person.kind == "hot")
-               and person.chats_member + person.chats_active >= filters["min_chats"]]
+               and getattr(person, "confirmed_memberships", 0) >= filters.get("min_chats", 0)]
     if len(matched) != len(people):
         log.info("[miniapp-parse] поиск %s: фильтры людей отсеяли %s из %s", search["id"], len(people)-len(matched), len(people))
     leads = _to_leads(matched)
