@@ -64,6 +64,9 @@ h1.title{margin:4px 4px 16px;font-size:34px;line-height:41px;font-weight:700;let
 :root[data-theme="dark"] .plaque{background:rgba(28,44,72,.5);border-color:rgba(255,255,255,.12);box-shadow:none}
 .plaque .txt{position:absolute;left:0;right:0;top:11px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;line-height:20px;font-weight:600}
 .plaque.single .txt{top:0;bottom:0;font-size:17px}
+.plaque.search-status{align-self:flex-end;width:fit-content;height:auto;padding:5px 10px}
+.plaque.search-status .txt{position:static;gap:6px;font-size:12px;line-height:18px;white-space:nowrap}
+.plaque.search-status .search-online{width:6px;height:6px}
 .plaque .bar{position:absolute;left:26px;right:26px;bottom:11px;height:5px;border-radius:3px;background:var(--line)}
 .plaque .bar i{display:block;height:5px;border-radius:3px;background:var(--blue);transition:width .4s}
 .plaque.off .txt{color:var(--ink2)}
@@ -386,29 +389,42 @@ textarea:focus{border-color:var(--blue)}
 .search-field{display:grid;gap:7px;font-weight:600;font-size:15px}
 .search-field input,.search-field select{min-height:48px;font-weight:400}
 .search-field textarea{min-height:116px}
-.filter-intro{margin:-10px 0 0}
-.filter-form{width:100%;gap:12px}
-.filter-block,.filter-toggle,.filter-more{min-width:0;margin:0;border:1px solid var(--card-b);border-radius:18px;padding:13px;background:var(--card);color:var(--ink)}
-fieldset.filter-block{padding-top:7px}
-.filter-block legend{padding:0 6px;font-size:15px;font-weight:700}
-.filter-block .field{width:100%;box-sizing:border-box}
-.filter-form small,.filter-block .note{display:block;margin:0;color:var(--ink2);font-size:13px;font-weight:500;line-height:1.4}
-.filter-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
-.filter-chips label{position:relative;flex:1;min-width:max-content;cursor:pointer}
-.filter-chips input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
-.filter-chips span{display:grid;place-items:center;min-height:44px;padding:0 10px;border:1px solid var(--card-b);border-radius:13px;color:var(--ink2);font-size:14px}
-.filter-chips input:checked+span{background:var(--blue-soft);color:var(--blue-ink);border-color:var(--blue);font-weight:700}
+/* Одна колонка для всех секций, без центрирования вложенных карточек по содержимому. */
+#searchFlowScreen:has(#searchFilters,#searchSettingsProject)> .search-stack{grid-template-columns:minmax(0,1fr)}
+#searchFlowScreen:has(#searchFilters,#searchSettingsProject) .search-heading{margin-bottom:2px}
+#searchFlowScreen:has(#searchFilters,#searchSettingsProject) .search-heading .title{font-size:clamp(22px,6.5vw,28px);line-height:1.15}
+.filter-form{width:100%;min-width:0;gap:12px;grid-template-columns:minmax(0,1fr)}
+.filter-section{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;padding:0 14px}
+.filter-section h2{margin:0;padding:13px 0 10px;font-size:17px;line-height:1.25}
+.filter-section> :not(h2){border-top:1px solid var(--line)}
+.filter-block,.filter-toggle,.filter-more{min-width:0;margin:0;padding:11px 0;color:var(--ink);overflow-wrap:anywhere}
+fieldset.filter-block{border:0;padding-inline:0}
+.filter-block legend{float:left;width:100%;padding:0;margin:0 0 7px;font-size:14px;font-weight:700}
+.filter-block .field{width:100%;min-width:0;min-height:44px;border-radius:12px;padding-inline:11px;box-sizing:border-box;font-size:16px}
+.filter-form small{display:block;margin:0;color:var(--ink2);font-size:12px;font-weight:500;line-height:1.4}
+.filter-chips{clear:both;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.filter-chips[data-count="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+.filter-chips label{position:relative;min-width:0;cursor:pointer}
+.filter-chips input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.filter-chips span{display:grid;place-items:center;text-align:center;min-height:44px;padding:3px;border:1px solid var(--line);border-radius:11px;color:var(--ink2);font-size:13px;line-height:1.2}
+.filter-chips input:checked+span{background:var(--blue-soft);color:var(--blue-ink);border-color:var(--blue);font-weight:600}
 .filter-chips input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
-.filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;cursor:pointer}
-.filter-toggle b{display:block;margin-bottom:3px}
-.filter-toggle input{width:22px;height:22px;flex:none;accent-color:var(--blue)}
-.filter-more summary{min-height:28px;cursor:pointer;font-weight:600}
-.filter-more .filter-block{border:0;padding:6px 0 0}
-.filter-section{gap:8px;padding:14px 0;border-top:1px solid var(--line)}
-.filter-section h2{margin:0;font-size:18px;line-height:1.25}
-#searchSettingsProject{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;padding:12px 14px;text-align:left;color:var(--ink);cursor:pointer}
+.filter-period-note{padding-top:6px}
+.filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:54px;cursor:pointer}
+.filter-toggle b{display:block;margin-bottom:3px;font-size:14px}
+.filter-toggle input{appearance:none;position:relative;width:38px;height:22px;margin:0;flex:none;border-radius:11px;border:1px solid var(--line);background:var(--line);cursor:pointer}
+.filter-toggle input::before{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--card)}
+.filter-toggle input:checked{background:var(--blue);border-color:var(--blue)}
+.filter-toggle input:checked::before{left:18px;background:#fff}
+.filter-toggle input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.filter-more{padding:0}
+.filter-more summary{min-height:44px;padding:12px 0;cursor:pointer;font-size:14px;font-weight:600}
+.filter-more .filter-block{padding-top:0}
+#searchSettingsProject{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0;width:100%;padding:11px 14px;text-align:left;color:var(--ink);cursor:pointer}
+#searchSettingsProject>span{min-width:0}
 #searchSettingsProject b{display:block;overflow-wrap:anywhere}
-.filter-save{min-height:48px;margin-top:2px}
+#searchSettingsProject>small{color:var(--blue-ink);flex:none}
+.filter-save{min-height:48px}
 .search-card{display:flex;align-items:center;gap:12px;text-align:left;padding:14px 16px;width:100%}
 .search-card b,.search-card small{display:block;overflow-wrap:anywhere}
 .search-card small{font-size:14px;color:var(--ink2);margin-top:4px}
@@ -567,7 +583,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=search-filters-2"></script>
+<script src="static/miniapp-search.js?v=search-filters-3"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

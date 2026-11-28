@@ -263,8 +263,8 @@ const SearchFlow = (() => {
     function choices(name, title, options, current, hint = "") {
       const vals = [...options];
       if (!vals.some(([v]) => v === current)) vals.splice(-1, 0, [current, String(current)]);
-      return `<fieldset class="filter-block"><legend>${title}</legend>${hint ? `<p class="note">${hint}</p>` : ""}
-        <div class="filter-chips">${vals.map(([v,l]) => `<label><input type="radio" name="${mode}-${name}" value="${v}" ${v===current ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></fieldset>`;
+      return `<fieldset class="filter-block"><legend>${title}</legend>
+        <div class="filter-chips" data-count="${vals.length}">${vals.map(([v,l]) => `<label><input type="radio" name="${mode}-${name}" value="${v}" ${v===current ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>${hint ? `<small class="filter-period-note">${hint}</small>` : ""}</fieldset>`;
     }
     function toggle(name, title, description) {
       return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
@@ -278,8 +278,8 @@ const SearchFlow = (() => {
       groups ? "Когда в чате последний раз писали." : "Когда в Telegram вышел последний пост.");
     const sourceFields = keywords + (groups ? city : minimum) + last + (groups ? `<details class="filter-more"><summary>Дополнительно</summary>${minimum}</details>` :
       toggle("comments_only", "Есть комментарии", "Ищем каналы с комментариями под недавними постами."));
-    return `<section class="filter-section search-stack" data-filter-section="${mode}">
-      <h2>${feedLabels[mode]}</h2><p class="note filter-intro">${modes[mode].note}</p>${people ? audience : sourceFields}</section>`;
+    return `<section class="card filter-section" data-filter-section="${mode}">
+      <h2>${feedLabels[mode]}</h2>${people ? audience : sourceFields}</section>`;
   }
 
   function filters(selection, focusName, fromHome = false) {
