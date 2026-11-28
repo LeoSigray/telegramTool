@@ -36,7 +36,8 @@ from .miniapp_sources import collect as collect_sources, fresh_enough
 
 log = logging.getLogger(__name__)
 
-MAX_MINUTES = float(os.getenv("MINIAPP_PARSE_MINUTES", "15") or 15)  # потолок одного поиска
+MAX_MINUTES = float(os.getenv("MINIAPP_PARSE_MINUTES", "15") or 15)  # старый поиск по нажатию
+SEARCH_MINUTES = float(os.getenv("MINIAPP_SEARCH_MINUTES", "60") or 60)  # общий бюджет радара
 DAYS = int(os.getenv("MINIAPP_PARSE_DAYS", "30") or 30)              # окно свежести сообщений
 MAX_BATCH = 5                   # сколько людей ищем за один поиск, если нажали несколько раз подряд
 RESERVE = 10                    # запасные кандидаты: если лучший уже найден раньше, берём следующего
@@ -180,6 +181,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
             filters = search["filters"]
             parts = (params.brief, filters["brief"], filters["keywords"])
             params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
+            params.max_minutes = _search_minutes(search)
             params.days = filters["days"]
             params.languages = filters["language"]
             if filters["requests_only"]:
@@ -299,11 +301,16 @@ async def _find_sources(user, search, items):
         run_log.close()
 
 
+def _search_minutes(search: dict) -> float:
+    # Общий бюджет делится между выбранными типами, очередь в него не входит.
+    return SEARCH_MINUTES / search["filters"].get("budget_parts", 1)
+
+
 async def _run_search(search: dict) -> None:
     items = {}
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
-        async with asyncio.timeout(MAX_MINUTES * 60 / search["filters"].get("budget_parts", 1)):
+        async with asyncio.timeout(_search_minutes(search) * 60):
             if search["kind"] != "people":
                 await _find_sources(user, search, items)
                 store.finish_search(search["id"], list(items.values()))
@@ -319,6 +326,8 @@ async def _run_search(search: dict) -> None:
                                   search=search, items=items)
         store.finish_search(search["id"], list(items.values()))
     except TimeoutError:
+        log.warning("[miniapp-parse] поиск %s (%s): лимит %g мин, сохранено %s",
+                    search["id"], search["kind"], _search_minutes(search), len(items))
         store.finish_search(search["id"], list(items.values()))
     except asyncio.CancelledError:
         raise

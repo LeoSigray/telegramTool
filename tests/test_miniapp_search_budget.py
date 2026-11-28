@@ -1,0 +1,59 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from api import miniapp_parse as parser
+from data import miniapp_store as store
+
+
+class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_search_batch_gets_60_minutes_split_by_type(self):
+        for parts, seconds in ((1, 3600), (2, 1800), (3, 1200)):
+            with self.subTest(parts=parts), patch.object(parser, 'MAX_MINUTES', 15), \
+                    patch.object(parser, '_find_sources') as find, \
+                    patch.object(store, 'finish_search') as finish, \
+                    patch.object(parser.asyncio, 'timeout', wraps=asyncio.timeout) as timeout:
+                await parser._run_search({'id': 1, 'tg_id': 1, 'kind': 'groups', 'project': 'тема',
+                                          'project_kind': 'topic', 'filters': {'budget_parts': parts}})
+                timeout.assert_called_once_with(seconds)
+                find.assert_awaited_once()
+                finish.assert_called_once_with(1, [])
+
+    async def test_search_finishes_and_feed_keeps_results_after_session_close(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(store, 'DB_PATH', Path(temp) / 'batch.db'):
+            store.init_store()
+            store.upsert_user(1, username='test', first_name='Test', last_name=None)
+            store.set_channel_building(1, 'тема', 'topic')
+            store.set_channel_ready(1, 'Описание')
+            store.session_open(1)
+            batch = store.create_search_batch(1, [('groups', {})])
+            assert batch is not None
+            started, resume = asyncio.Event(), asyncio.Event()
+
+            async def find(user, search, items):
+                started.set()
+                await resume.wait()
+                items['testgroup'] = {'name': 'Тестовый чат', 'url': 'https://t.me/testgroup'}
+
+            with patch.object(parser, '_find_sources', side_effect=find):
+                search = store.claim_search()
+                assert search is not None
+                job = asyncio.create_task(parser._run_cancelable_search(search))
+                try:
+                    await asyncio.wait_for(started.wait(), 2)
+                    store.session_close(1)
+                    rows = store.get_search_batch(1, batch)
+                    assert rows is not None
+                    self.assertEqual(rows[0]['status'], 'running')
+                    resume.set()
+                    await asyncio.wait_for(job, 2)
+                finally:
+                    if not job.done():
+                        job.cancel()
+                        await asyncio.gather(job, return_exceptions=True)
+            rows = store.get_search_batch(1, batch)
+            assert rows is not None
+            self.assertEqual(rows[0]['status'], 'done')
+            self.assertEqual(store.search_feed(1)['groups'][0]['name'], 'Тестовый чат')
