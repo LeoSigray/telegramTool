@@ -48,8 +48,63 @@ const SearchFlow = (() => {
     return (Array.isArray(saved?.kinds) ? saved.kinds : defaults).filter(kind => Object.hasOwn(modes, kind));
   }
 
+  const groupPresets = {topic:[75,25,0], fresh:[40,50,10], big:[40,20,40]};
+  const groupKey = suffix => "groups:" + JSON.stringify([S.me.channel?.kind, S.me.channel?.handle, suffix]);
+  function groupWeights() {
+    const weights = load(groupKey("weights"));
+    return Array.isArray(weights) && weights.length === 3 && weights.every(v => Number.isFinite(v) && v >= 0 && v <= 100) && weights.some(Boolean) ? weights : groupPresets.topic;
+  }
+  function weightFields() {
+    const values = groupWeights();
+    return `<fieldset class="filter-block"><legend>Что показывать выше</legend>
+      <label class="search-field">Приоритет<select class="field" data-group-preset>
+      ${Object.entries({topic:"Точнее по теме",fresh:"Свежее",big:"Крупнее",custom:"Свой"}).map(([key, label]) => `<option value="${key}" ${key === (Object.keys(groupPresets).find(k => groupPresets[k].every((v,i) => v === values[i])) || "custom") ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <div class="group-weights">${["Тема","Свежесть","Размер"].map((label,i) => `<label class="search-field">${label}<input class="field" type="number" inputmode="numeric" min="0" max="100" required data-group-weight value="${values[i]}"></label>`).join("")}</div>
+      <small class="filter-period-note" data-group-share></small></fieldset>`;
+  }
+  function bindWeights(form) {
+    const preset = form.querySelector("[data-group-preset]");
+    if (!preset) return () => true;
+    const fields = Array.from(form.querySelectorAll("[data-group-weight]"));
+    const values = () => fields.map(el => Number(el.value));
+    function sync() {
+      const weights = values(), sum = weights.reduce((a,b) => a+b, 0);
+      fields[0].setCustomValidity(sum ? "" : "Задайте хотя бы один ненулевой вес");
+      form.querySelector("[data-group-share]").textContent = sum ? `Доли: ${weights.map(v => (100*v/sum).toLocaleString("ru", {maximumFractionDigits:1})+"%").join(" / ")}. Ноль убирает вклад, но не фильтр.` : "Задайте хотя бы один ненулевой вес.";
+    }
+    preset.onchange = () => {
+      if (groupPresets[preset.value]) fields.forEach((el,i) => { el.value = groupPresets[preset.value][i]; });
+      else fields[0].focus();
+      sync();
+    };
+    fields.forEach(el => { el.oninput = () => { preset.value = "custom"; sync(); }; });
+    sync();
+    return () => {
+      if (!form.reportValidity()) return false;
+      remember(groupKey("weights"), values());
+      return true;
+    };
+  }
+  function groupRank(item, weights, now) {
+    if (!Number.isFinite(item.topic_score)) return null;
+    const date = item.last_activity ? Date.parse(item.last_activity) : NaN;
+    const age = Number.isFinite(date) ? Math.max(0,(now-date)/86400000) : null;
+    const size = item.members != null ? Math.min(1, Math.log1p(Math.max(0,item.members)) / Math.log(1001)) : 0;
+    const total = weights.reduce((a,b) => a+b,0);
+    const parts = [item.topic_score, age === null ? 0 : 2**(-age/7), size].map((v,i) => 100*v*weights[i]/total);
+    return {age, parts, score:parts.reduce((a,b) => a+b,0)};
+  }
+
   function configFor(kind) {
     const previous = settings || load("settings");
+    if (kind === "groups") {
+      const saved = load(groupKey("filters")) || {};
+      const defaults = S.me.search_flow?.group_defaults || {};
+      return {kind, keywords:saved.keywords || defaults.keywords || "", city:saved.city ?? (defaults.city || ""),
+        source_days:saved.source_days ?? 7, min_members:saved.min_members || 0,
+        match_min:saved.match_min ?? 100, exclude_keywords:saved.exclude_keywords || "",
+        global_groups:saved.city === ""};
+    }
     const saved = load("filters:" + kind) || (previous?.kind === kind ? previous : {});
     if (kind === "people") {
       const hours = saved.freshness_hours ?? 168;
@@ -274,11 +329,14 @@ const SearchFlow = (() => {
       toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.") +
       `<label class="search-field filter-block">Минимум целевых сообществ<input name="people-min_chats" class="field" type="number" inputmode="numeric" min="0" max="12" step="1" required value="${config.min_chats}"><small>0 — выключено. Считаем участие по доступным спискам. У каналов проверяем чаты обсуждений, а не подписчиков.</small></label>`;
     const keywords = `<label class="search-field filter-block">Ключевые слова<input name="${mode}-keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
-    const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Укажите город явно для локальной выборки.</small></label>`;
+    const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Пусто — искать без ограничения по городу.</small></label>`;
     const minimum = `<label class="search-field filter-block">${groups ? "Минимум участников" : "Минимум подписчиков"}<input name="${mode}-min_members" class="field" type="number" inputmode="numeric" min="0" max="500000" value="${config.min_members ?? 0}"><small>0 — без ограничения.</small></label>`;
     const last = choices("source_days", groups ? "Активность чата" : "Последняя публикация", [[7,"7 дней"],[30,"30 дней"],[0,"Любая"]], config.source_days,
       groups ? "Когда в чате последний раз писали." : "Когда в Telegram вышел последний пост.");
-    const sourceFields = keywords + (groups ? city : minimum) + last + (groups ? `<details class="filter-more"><summary>Дополнительно</summary>${minimum}</details>` :
+    const matching = groups ? choices("match_min", "Совпадение с темой", [[100,"Все слова"],[60,"От 60%"]], config.match_min,
+      "Достаточно одной из фраз. Слова в ней могут идти в любом порядке.") : "";
+    const exclusion = `<label class="search-field filter-block">Исключить фразы<input name="groups-exclude_keywords" class="field" maxlength="160" placeholder="Например: курсы, обучение" value="${esc(config.exclude_keywords || "")}"><small>Через запятую. Совпадение проверяем в названии, @имени и описании.</small></label>`;
+    const sourceFields = keywords + matching + (groups ? city : minimum) + last + (groups ? `<details class="filter-more"><summary>Дополнительно</summary>${minimum}${exclusion}</details>${weightFields()}` :
       toggle("comments_only", "Есть комментарии", "Ищем каналы с комментариями под недавними постами."));
     return `<section class="card filter-section" data-filter-section="${mode}">
       <h2>${feedLabels[mode]}</h2>${people ? audience : sourceFields}</section>`;
@@ -300,9 +358,11 @@ const SearchFlow = (() => {
     if (fromHome) $("searchSettingsProject").onclick = () => openProject("settings");
     if (!kinds.length) return;
     const form = $("searchFilters");
+    const saveWeights = bindWeights(form);
     if (focusName) form.elements.namedItem(`${selection}-${focusName}`)?.focus?.();
     form.onsubmit = event => {
       event.preventDefault();
+      if (!saveWeights()) return;
       const data = new FormData(form);
       for (const config of configs) {
         const mode = config.kind;
@@ -311,7 +371,11 @@ const SearchFlow = (() => {
         const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), requests_only:has("requests_only"), min_chats:Number(get("min_chats"))} :
           {...config, keywords:String(get("keywords") || "").trim(), city:String(get("city") || "").trim(),
             source_days:Number(get("source_days")), min_members:Number(get("min_members") || 0), comments_only:has("comments_only")};
-        remember("filters:" + mode, next);
+        if (mode === "groups") {
+          next.match_min = Number(get("match_min"));
+          next.exclude_keywords = String(get("exclude_keywords") || "").trim();
+          remember(groupKey("filters"), next);
+        } else remember("filters:" + mode, next);
         if (!fromHome) {
           settings = next;
           remember("settings", next);
@@ -506,7 +570,20 @@ const SearchFlow = (() => {
       const expanded = new Set();
       const limit = 10;
       function render() {
-        const rows = feed[feedKind] || [];
+        const isGroup = feedKind === "groups";
+        const ranks = new Map();
+        let rows = feed[feedKind] || [];
+        if (isGroup) {
+          const weights = groupWeights(), now = Date.now();
+          rows.forEach(item => ranks.set(item, groupRank(item, weights, now)));
+          rows = [...rows].sort((a,b) => (ranks.get(b)?.score ?? -1) - (ranks.get(a)?.score ?? -1));
+        }
+        const groupStats = feed.group_stats;
+        const reasonLabels = {topic:"тема", excluded:"исключения", city:"город", size:"размер", activity:"давность", spam:"спам", access:"нет доступа"};
+        const reasons = Object.entries(reasonLabels).filter(([k]) => groupStats?.misses?.[k]).map(([k,label]) => `${label} — ${fmt(groupStats.misses[k])}`).join(" · ");
+        const ranking = isGroup ? `<details class="card filter-section group-rank" id="groupRank"><summary>Сортировка чатов</summary>
+          <form id="groupRankForm">${weightFields()}<button class="btn primary" type="submit">Применить без нового поиска</button></form></details>
+          ${groupStats?.failed ? '<p class="note">Последний поиск чатов не удалось выполнить.</p>' : groupStats ? `<p class="note">Последний поиск: кандидатов на проверку — ${fmt(groupStats.checked)}${reasons ? ` · Отсев: ${reasons}` : ""}${groupStats.search_errors ? ` · Ошибок запросов: ${fmt(groupStats.search_errors)}` : ""}</p>` : ""}` : "";
         const channel = S.me.channel;
         const title = channel?.kind === "channel" ? "@" + channel.handle : channel?.handle;
         const tabs = Object.entries(feedLabels).map(([kind, label]) => `
@@ -525,18 +602,31 @@ const SearchFlow = (() => {
             return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence, idx, expanded.has(idx))}</article>`;
           }
           const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
+          const rank = ranks.get(item);
+          const points = value => value.toLocaleString("ru", {maximumFractionDigits:1});
+          const why = rank ? `<details class="group-why"><summary>${points(rank.score)} из 100 · Почему такой балл</summary>
+            <small>Тема: +${points(rank.parts[0])} · ${Math.round(item.topic_score*100)}% слов «${esc(item.topic_phrase || "")}»</small>
+            <small>Свежесть: +${points(rank.parts[1])} · ${rank.age === null ? "дата неизвестна" : rank.age < 1 ? "меньше суток назад" : `${points(rank.age)} дн. назад`}</small>
+            <small>Размер: +${points(rank.parts[2])}</small></details>` : isGroup ? '<small>Новый поиск рассчитает балл для этого чата.</small>' : "";
           return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
             <div class="grow"><b>${esc(item.name)}</b><small>${item.members == null ? "Размер неизвестен" : `${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}`}
-              ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small></div></article>`;
+              ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small>${why}</div></article>`;
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
+          ${ranking}${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
           ${selecting && feedKind === "people" ? `<div class="outreach-footer card" aria-label="Действия с выбранными людьми">
             <button class="people-action" id="outreachCancelSelection" type="button">Отмена</button>
             <span id="outreachPickedCount" aria-live="polite"></span>
             <button class="btn primary" id="outreachCompose" type="button">Написать</button></div>` : ""}`, rows);
         const area = $("searchFlowScreen");
+        if (isGroup) {
+          const form = $("groupRankForm"), save = bindWeights(form);
+          form.onsubmit = event => {
+            event.preventDefault();
+            if (save()) { render(); $("groupRank").open = true; }
+          };
+        }
         area.querySelectorAll("[data-person-expand]").forEach(el => {
           const index = Number(el.dataset.personExpand);
           const quote = $("person-quote-" + index);

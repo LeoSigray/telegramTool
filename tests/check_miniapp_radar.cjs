@@ -7,7 +7,7 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../api/stat
 function fixture(config, api) {
   const nodes = new Map(), timers = [];
   const $ = id => {
-    if (!nodes.has(id)) nodes.set(id, {dataset: {}, setAttribute() {}, querySelectorAll: () => []});
+    if (!nodes.has(id)) nodes.set(id, {dataset: {}, setAttribute() {}, querySelector: () => null, querySelectorAll: () => []});
     return nodes.get(id);
   };
   const S = {tab: 'home', me: {channel: {status: 'ready'}, user: {id: 1}, search_flow: {free: true}}};

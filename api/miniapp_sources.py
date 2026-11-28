@@ -33,6 +33,13 @@ def words(text):
     return set(lemmas(re.sub(r"[_@]", " ", text.casefold())))
 
 
+def topic_match(queries, text):
+    metadata = words(text)
+    scores = [(len(terms & metadata) / len(terms), q)
+              for q in queries if (terms := words(q))]
+    return max(scores, key=lambda pair: pair[0], default=(0, ""))
+
+
 async def collect(client, search, items, youtube):
     cfg = search["filters"]
     groups = search["kind"] == "groups"
@@ -42,8 +49,9 @@ async def collect(client, search, items, youtube):
     city = (cfg.get("city") or "").strip() if groups else ""
     required = [words(q) for q in queries]
     city_terms = words(city)
+    excluded = [words(q) for q in phrases({"filters": {"keywords": cfg.get("exclude_keywords") or ""}})] if groups else []
     candidates = {}
-    misses = {"topic": 0, "city": 0, "size": 0, "activity": 0, "spam": 0, "comments": 0, "access": 0}
+    misses = {"topic": 0, "city": 0, "size": 0, "activity": 0, "spam": 0, "excluded": 0, "comments": 0, "access": 0}
     search_errors = 0
 
     def add(ent):
@@ -69,7 +77,7 @@ async def collect(client, search, items, youtube):
 
     async def inspect(entries):
         for name, ent in entries:
-            if len(items) >= 30:
+            if not groups and len(items) >= 30:
                 return
             try:
                 title = getattr(ent, "title", "") or name
@@ -77,7 +85,7 @@ async def collect(client, search, items, youtube):
                 members = getattr(ent, "participants_count", None)
                 metadata = words(f"{title} {name} {about}")
                 topic_ok = any(term and term <= metadata for term in required)
-                if members is None or not topic_ok or not city_terms <= metadata or not groups:
+                if members is None or not topic_ok or not city_terms <= metadata or not groups or (excluded and not about):
                     full = (await client(GetFullChannelRequest(ent))).full_chat
                     about = getattr(full, "about", "") or about
                     members = getattr(full, "participants_count", None) or members
@@ -86,9 +94,15 @@ async def collect(client, search, items, youtube):
                 if city and not city_terms <= metadata:
                     misses["city"] += 1
                     continue
-                if groups and not topic_ok:
-                    misses["topic"] += 1
-                    continue
+                if groups:
+                    if any(term and term <= metadata for term in excluded):
+                        misses["excluded"] += 1
+                        continue
+                    topic_score, topic_phrase = topic_match(queries, f"{title} {name} {about}")
+                    topic_ok = topic_score >= cfg.get("match_min", 100) / 100
+                    if not topic_ok:
+                        misses["topic"] += 1
+                        continue
                 minimum = cfg.get("min_members", 0)
                 if minimum and (members is None or members < minimum):
                     misses["size"] += 1
@@ -112,7 +126,7 @@ async def collect(client, search, items, youtube):
                     continue
                 items[name] = {"name": title, "url": f"https://t.me/{name}", "members": members,
                                "last_activity": newest.isoformat() if newest else None,
-                               **({"comments": comments} if not groups else {})}
+                               **({"comments": comments} if not groups else {"topic_score": topic_score, "topic_phrase": topic_phrase})}
             except FloodWaitError:
                 raise
             except (RPCError, ValueError, OSError):
@@ -143,3 +157,5 @@ async def collect(client, search, items, youtube):
              search["kind"], len(queries), len(candidates), len(items), misses, search_errors)
     if search_errors == len(queries) and not items and (groups or yt_error):
         raise RuntimeError("Поиск источников недоступен")
+
+    return {"checked": min(36, len(candidates)), "misses": misses, "search_errors": search_errors}

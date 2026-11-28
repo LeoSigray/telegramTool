@@ -3,10 +3,32 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
-from api.miniapp_sources import collect, fresh_enough
+from api.miniapp_sources import collect, fresh_enough, topic_match
 
 
 class SourceTests(unittest.IsolatedAsyncioTestCase):
+    def test_topic_is_best_phrase_not_average(self):
+        self.assertEqual(topic_match(['вакансии iOS', 'работа Android разработчик'], 'Android разработчики'),
+                         (2/3, 'работа Android разработчик'))
+
+    async def test_group_partial_match_and_exclusion_are_distinct(self):
+        now = datetime.now(timezone.utc)
+        good = N(id=1, username='ios_jobs', title='Вакансии iOS', megagroup=True, participants_count=120)
+        bad = N(id=2, username='ios_courses', title='Вакансии iOS курсы', megagroup=True, participants_count=2500)
+        client = AsyncMock(return_value=N(chats=[good, bad], full_chat=N(about='', participants_count=None)))
+        client.get_messages.return_value = [N(date=now, action=None, message='Новый пост')]
+        items = {}
+        search = {'kind':'groups','project':'iOS','filters':{'keywords':'вакансии iOS разработчик', 'exclude_keywords':'курсы', 'match_min':60}}
+        info = await collect(client, search, items, AsyncMock())
+        self.assertEqual(list(items), ['ios_jobs'])
+        self.assertEqual(items['ios_jobs']['topic_score'], 2/3)
+        self.assertEqual(info['misses']['excluded'], 1)
+        items.clear()
+        search['filters']['match_min'] = 100
+        info = await collect(client, search, items, AsyncMock())
+        self.assertEqual(items, {})
+        self.assertEqual(info['misses']['topic'], 1)
+
     async def test_groups_never_use_youtube_and_enforce_city_and_activity(self):
         now = datetime.now(timezone.utc)
         entities = [N(id=1, username='mos_beauty', title='Маникюр Москва', megagroup=True, participants_count=25),

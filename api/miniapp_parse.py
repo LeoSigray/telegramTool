@@ -316,6 +316,25 @@ def _collect_people(people: list, search: dict, items: dict, limit: int | None) 
         items.setdefault(username, {**lead, "username": username})
 
 
+def group_defaults(user):
+    from parsing.smart.profile import Profile
+
+    params = _params(user)
+    try:
+        profile = Profile.load(params.profile_path())
+        if params.topic and profile.brief != params.topic:
+            profile = None
+    except (OSError, ValueError, TypeError):
+        profile = None
+    city = (profile.geo if profile else "") or (
+        params.topic.rsplit("·", 1)[1].strip() if params.topic and "·" in params.topic else "")
+    phrases = []
+    for term in (profile.topic_terms[:5] if profile else []):
+        if len(", ".join([*phrases, term])) <= 160:
+            phrases.append(term)
+    return {"keywords": ", ".join(phrases), "city": city[:80]}
+
+
 async def _find_sources(user, search, items):
     from parsing.smart.profile import Profile
     from parsing.smart.runlog import RunLog
@@ -328,11 +347,11 @@ async def _find_sources(user, search, items):
     profile = Profile.load(params.profile_path()) if os.path.isfile(params.profile_path()) else None
     if profile and not cfg.get("keywords") and profile.topic_terms:
         cfg["keywords"] = ", ".join(profile.topic_terms[:5])
-    if search["kind"] == "groups" and not cfg.get("city") and user["channel_kind"] == "topic":
-        if profile and profile.geo:
-            cfg["city"] = profile.geo
-        elif "·" in user["channel"]:
-            cfg["city"] = user["channel"].rsplit("·", 1)[1].strip()
+    if search["kind"] == "groups":
+        defaults = group_defaults(user)
+        cfg["keywords"] = search["filters"].get("keywords") or defaults["keywords"]
+        if not cfg.get("city") and not cfg.get("global_groups"):
+            cfg["city"] = defaults["city"]
     search = {**search, "filters": cfg}
     log_path = os.path.join(OUT_DIR, f"mini-search-{search['id']}.log")
     run_log = RunLog(log_path, echo=False)
@@ -357,8 +376,7 @@ async def _find_sources(user, search, items):
                 name, client = picked
                 tried.add(name)
                 try:
-                    await collect_sources(client, search, items, youtube)
-                    return
+                    return await collect_sources(client, search, items, youtube)
                 except FloodWaitError as error:
                     _mark_flood(name, error.seconds)
         if not items:
@@ -381,8 +399,11 @@ async def _run_search(search: dict) -> None:
     try:
         async with asyncio.timeout(_search_minutes(search) * 60):
             if search["kind"] != "people":
-                await _find_sources(user, search, items)
-                store.finish_search(search["id"], list(items.values()))
+                stats = await _find_sources(user, search, items)
+                if search["kind"] == "groups" and isinstance(stats, dict):
+                    store.finish_search(search["id"], list(items.values()), stats=stats)
+                else:
+                    store.finish_search(search["id"], list(items.values()))
                 return
             # Каждый проход ограничен по запросам. Пустой проход не завершает задачу:
             # ждём новые сообщения и обновлённые источники, не крутим сеть без пауз.

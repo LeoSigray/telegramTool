@@ -422,6 +422,13 @@ fieldset.filter-block{border:0;padding-inline:0}
 .filter-chips input:checked+span{background:var(--blue-soft);color:var(--blue-ink);border-color:var(--blue);font-weight:600}
 .filter-chips input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
 .filter-period-note{padding-top:6px}
+.group-weights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.group-weights input{width:100%;min-width:0}
+.group-rank summary,.group-why summary{cursor:pointer;padding:12px 0;color:var(--blue-ink)}
+.group-rank form{padding-bottom:12px}
+.group-rank form>.btn{margin-top:8px}
+.group-why summary{font-size:13px;padding-bottom:4px}
+.group-why small{font-size:13px}
 .filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:54px;cursor:pointer}
 .filter-toggle b{display:block;margin-bottom:3px;font-size:14px}
 .filter-toggle input{appearance:none;position:relative;width:38px;height:22px;margin:0;flex:none;border-radius:11px;border:1px solid var(--line);background:var(--line);cursor:pointer}
@@ -611,7 +618,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=people-live-1"></script>
+<script src="static/miniapp-search.js?v=group-ranking-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

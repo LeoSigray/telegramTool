@@ -531,14 +531,17 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                 " AND s.status IN ('queued','running') LIMIT 1", (tg_id,),
             ).fetchone())
         rows = c.execute(
-            "SELECT s.id,s.kind,s.items FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
+            "SELECT s.id,s.kind,s.items,s.filters,s.status FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
             " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
-            " AND (s.status='done' OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id,),
+            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id,),
         )
         for row in rows:
             kind = row["kind"]
             if kind not in feed:
                 continue
+            if live and kind == "groups" and "group_stats" not in feed:
+                feed["group_stats"] = ({"failed": True} if row["status"] == "failed" else
+                                       json.loads(row["filters"]).get("_group_stats"))
             for idx, item in enumerate(json.loads(row["items"])):
                 identity = item.get("username" if kind == "people" else "url", "").strip().casefold()
                 if not identity or identity in seen[kind]:
@@ -555,7 +558,7 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                         entry["conversation_id"] = threads.get(identity)
                     feed[kind].append(entry)
                 else:
-                    feed[kind].append({k: item[k] for k in ("name", "url", "members", "last_activity", "comments") if k in item})
+                    feed[kind].append({k: item[k] for k in ("name", "url", "members", "last_activity", "comments", "topic_score", "topic_phrase") if k in item})
     return feed
 
 
@@ -580,10 +583,14 @@ def publish_search_people(search_id: int, items: list[dict]) -> None:
                   (json.dumps(items, ensure_ascii=False), search_id))
 
 
-def finish_search(search_id: int, items: list[dict] | None) -> None:
+def finish_search(search_id: int, items: list[dict] | None, *, stats: dict | None = None) -> None:
     with _conn() as c:
         if items is None:
             c.execute("UPDATE mini_searches SET status='failed' WHERE id=? AND status='running'", (search_id,))
+        elif stats is not None:
+            c.execute("UPDATE mini_searches SET status='done',items=?,filters=json_set(filters,'$._group_stats',json(?))"
+                      " WHERE id=? AND status='running'",
+                      (json.dumps(items, ensure_ascii=False), json.dumps(stats), search_id))
         else:
             c.execute("UPDATE mini_searches SET status='done',items=? WHERE id=? AND status='running'",
                       (json.dumps(items, ensure_ascii=False), search_id))

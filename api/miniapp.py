@@ -190,7 +190,8 @@ def me(user: dict = Depends(current_user)) -> dict:
         **({"operator": True, "ops_unread": store.ops_unread_threads()} if _is_operator(user) else {}),
         "has_paid": store.has_paid(tg),
         **({"search_flow": {"balance": store.paid_messages(tg), "free": free_mode(),
-                            "online": sum(last >= cutoff for last in tuple(_seen.values()))}}
+                            "online": sum(last >= cutoff for last in tuple(_seen.values())),
+                            "group_defaults": finder.group_defaults(user) if user.get("channel") else {}}}
            if search_flow() else {}),
     }
 
@@ -338,6 +339,9 @@ class SearchIn(BaseModel):
     source_days: int = Field(default=0, ge=0, le=90)
     city: str = Field(default="", max_length=80)
     comments_only: bool = False
+    match_min: int = Field(default=100, ge=60, le=100)
+    exclude_keywords: str = Field(default="", max_length=160)
+    global_groups: bool = False
 
 
 class SearchBatchIn(BaseModel):
