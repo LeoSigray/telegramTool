@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime
 
 from telethon.errors import FloodWaitError
@@ -49,6 +50,9 @@ PREWARM = int(os.getenv("MINIAPP_PREWARM", "2") or 2)
 PREWARM_RETRY_SEC = float(os.getenv("MINIAPP_PREWARM_RETRY", "900") or 900)
 ACCOUNT_TRIES = 3               # сколько аккаунтов пробовать, если поиск прервал лимит Telegram
 IDLE_SEC = 3.0
+# По одному заданию на тип — два поиска людей не пишут один профиль одновременно.
+_SEARCH_KINDS = {"people", "groups", "channels"}
+_busy_clients: set[str] = set()
 _FLOOD_RE = re.compile(r"FloodWait (\d+) с")
 
 
@@ -65,23 +69,37 @@ def _mark_flood(name: str, seconds: int) -> None:
     log.warning("[miniapp-parse] %s: Telegram ограничил поиск на %d мин, берём другой аккаунт", name, seconds // 60)
 
 
-def _client(exclude: set[str]):
-    """Аккаунт для поиска: заданный MINIAPP_PARSE_ACCOUNT, иначе тот, что дольше всех не искал,
-    без действующего ограничения Telegram на поиск."""
+def _available_clients(exclude: set[str]) -> list[str]:
     now = time.time()
-    want = os.getenv("MINIAPP_PARSE_ACCOUNT", "").strip()
-    if want and want in pool.clients and want not in exclude and _flooded_until(want) < now:
-        return want, pool.clients[want]
-    ready = []
-    for n in pool.list_active():
-        if n in exclude or not health.is_available(n) or _flooded_until(n) >= now:
-            continue
-        used = float(store.state_get(f"parse_used:{n}") or 0)
-        ready.append((used, an.sends_last_hours(n, 24), n))
-    if not ready:
+    return [name for name in pool.list_active() if name not in exclude and name not in _busy_clients
+            and health.is_available(name) and _flooded_until(name) < now]
+
+
+def _client(exclude: set[str]):
+    """Приоритет заданному аккаунту, если он доступен; иначе — давно не использованному."""
+    names = _available_clients(exclude)
+    if not names:
         return None
-    name = min(ready)[2]
+    want = os.getenv("MINIAPP_PARSE_ACCOUNT", "").strip()
+    name = want if want in names else min(names, key=lambda n: (
+        float(store.state_get(f"parse_used:{n}") or 0), an.sends_last_hours(n, 24), n))
     return name, pool.clients[name]
+
+
+@contextmanager
+def _lease_client(exclude: set[str]):
+    # Выбор и фиксация без await: другая задача того же воркера не заберёт аккаунт.
+    picked = _client(exclude)
+    if picked is None:
+        yield None
+        return
+    name, _ = picked
+    _busy_clients.add(name)
+    try:
+        store.state_set(f"parse_used:{name}", str(time.time()))
+        yield picked
+    finally:
+        _busy_clients.discard(name)
 
 
 def _params(user: dict, people: int = 1) -> Params:
@@ -149,78 +167,77 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
     completed = False
     profile_error = None
     for _ in range(ACCOUNT_TRIES):
-        picked = _client(tried)
-        if picked is None:
-            log.warning("[miniapp-parse] нет свободного аккаунта для поиска (покупатель %s)", tg)
-            break
-        name, client = picked
-        tried.add(name)
-        store.state_set(f"parse_used:{name}", str(time.time()))
-        # Дешёвая проверка аккаунта перед поиском. Эталон — официальный @telegram: он
-        # существует всегда, поэтому «нет такого имени» означает не мёртвое имя, а
-        # ослепший аккаунт. Такой отдаёт «No user has X as username» про любое имя, и
-        # поиск завершается «успешно» с нулём людей: на прогоне по окнам так отпали все
-        # 42 найденных канала, включая живые @itokna и @satels_okna. Проверять канал
-        # покупателя для этого нельзя — его может не существовать по-настоящему.
-        try:
-            await client(ResolveUsernameRequest("telegram"))
-        except FloodWaitError as e:
-            _mark_flood(name, e.seconds)
-            continue
-        except Exception as e:  # noqa: BLE001
-            log.warning("[miniapp-parse] %s не видит даже @telegram (%s) — аккаунт ослеп, "
-                        "отправляем отдыхать и берём другой", name, type(e).__name__)
+        with _lease_client(tried) as picked:
+            if picked is None:
+                log.warning("[miniapp-parse] нет свободного аккаунта для поиска (покупатель %s)", tg)
+                break
+            name, client = picked
+            tried.add(name)
+            # Дешёвая проверка аккаунта перед поиском. Эталон — официальный @telegram: он
+            # существует всегда, поэтому «нет такого имени» означает не мёртвое имя, а
+            # ослепший аккаунт. Такой отдаёт «No user has X as username» про любое имя, и
+            # поиск завершается «успешно» с нулём людей: на прогоне по окнам так отпали все
+            # 42 найденных канала, включая живые @itokna и @satels_okna. Проверять канал
+            # покупателя для этого нельзя — его может не существовать по-настоящему.
             try:
-                health.on_error(name, "resolve_blocked")
-            except Exception:  # noqa: BLE001 — не смогли записать, но искать на нём всё равно нельзя
-                pass
-            continue                      # name уже в tried: следующий заход возьмёт другой аккаунт
+                await client(ResolveUsernameRequest("telegram"))
+            except FloodWaitError as e:
+                _mark_flood(name, e.seconds)
+                continue
+            except Exception as e:  # noqa: BLE001
+                log.warning("[miniapp-parse] %s не видит даже @telegram (%s) — аккаунт ослеп, "
+                            "отправляем отдыхать и берём другой", name, type(e).__name__)
+                try:
+                    health.on_error(name, "resolve_blocked")
+                except Exception:  # noqa: BLE001 — не смогли записать, но искать на нём всё равно нельзя
+                    pass
+                continue                      # name уже в tried: следующий заход возьмёт другой аккаунт
 
-        params = _params(user, need - got)
-        if search:
-            filters = search["filters"]
-            parts = (params.brief, filters["brief"], filters["keywords"])
-            params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
-            params.max_minutes = _search_minutes(search)
-            params.days = filters["days"]
-            params.languages = filters["language"]
-            if filters["requests_only"]:
-                params.warm = False
-            params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
+            params = _params(user, need - got)
+            if search:
+                filters = search["filters"]
+                parts = (params.brief, filters["brief"], filters["keywords"])
+                params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
+                params.max_minutes = _search_minutes(search)
+                params.days = filters["days"]
+                params.languages = filters["language"]
+                if filters["requests_only"]:
+                    params.warm = False
+                params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
 
-        def on_found(people: list) -> None:
-            nonlocal got
-            if search is None:
-                got += _take(tg, people, need, got)
-            elif search["kind"] == "people":
-                _collect_people(people, search, items, need)
-                got = len(items)
+            def on_found(people: list) -> None:
+                nonlocal got
+                if search is None:
+                    got += _take(tg, people, need, got)
+                elif search["kind"] == "people":
+                    _collect_people(people, search, items, need)
+                    got = len(items)
 
-        log.info("[miniapp-parse] ищем %d чел.: %s %r через %s (покупатель %s)",
-                 need - got, user.get("channel_kind"), params.topic or params.channel, name, tg)
-        try:
-            await run_smart_parse(params, client=client, echo=False, on_found=on_found, on_people=on_found,
-                                  handle_signals=False)
-            completed = True
-        except asyncio.CancelledError:
-            raise
-        except ChannelProfileUnavailable as error:
-            profile_error = error
-            log.warning("[miniapp-parse] %s не смог открыть @%s для профиля, пробуем следующий клиент",
-                        name, params.channel)
-            continue
-        except FloodWaitError as error:
-            _mark_flood(name, error.seconds)
-            continue
-        except Exception:  # noqa: BLE001
-            log.exception("[miniapp-parse] поиск не удался (покупатель %s)", tg)
-            if search and not items:
+            log.info("[miniapp-parse] ищем %d чел.: %s %r через %s (покупатель %s)",
+                     need - got, user.get("channel_kind"), params.topic or params.channel, name, tg)
+            try:
+                await run_smart_parse(params, client=client, echo=False, on_found=on_found, on_people=on_found,
+                                      handle_signals=False)
+                completed = True
+            except asyncio.CancelledError:
                 raise
-        flood = _flood_seconds(os.path.splitext(params.out)[0] + ".log")
-        if flood > params.max_flood_wait:
-            _mark_flood(name, flood)
-        if got >= need or flood <= params.max_flood_wait:
-            return got               # нашли всех или поиск прошёл целиком: новых людей больше нет
+            except ChannelProfileUnavailable as error:
+                profile_error = error
+                log.warning("[miniapp-parse] %s не смог открыть @%s для профиля, пробуем следующий клиент",
+                            name, params.channel)
+                continue
+            except FloodWaitError as error:
+                _mark_flood(name, error.seconds)
+                continue
+            except Exception:  # noqa: BLE001
+                log.exception("[miniapp-parse] поиск не удался (покупатель %s)", tg)
+                if search and not items:
+                    raise
+            flood = _flood_seconds(os.path.splitext(params.out)[0] + ".log")
+            if flood > params.max_flood_wait:
+                _mark_flood(name, flood)
+            if got >= need or flood <= params.max_flood_wait:
+                return got               # нашли всех или поиск прошёл целиком: новых людей больше нет
     if search and not completed and not items:
         if profile_error:
             raise profile_error
@@ -282,17 +299,16 @@ async def _find_sources(user, search, items):
 
     try:
         for _ in range(ACCOUNT_TRIES):
-            picked = _client(tried)
-            if picked is None:
-                break
-            name, client = picked
-            tried.add(name)
-            store.state_set(f"parse_used:{name}", str(time.time()))
-            try:
-                await collect_sources(client, search, items, youtube)
-                return
-            except FloodWaitError as error:
-                _mark_flood(name, error.seconds)
+            with _lease_client(tried) as picked:
+                if picked is None:
+                    break
+                name, client = picked
+                tried.add(name)
+                try:
+                    await collect_sources(client, search, items, youtube)
+                    return
+                except FloodWaitError as error:
+                    _mark_flood(name, error.seconds)
         if not items:
             raise RuntimeError("Нет доступного аккаунта для поиска источников")
     finally:
@@ -378,43 +394,75 @@ async def _prewarm_once() -> bool:
     return True
 
 
+async def _run_parallel_searches() -> None:
+    active: dict[asyncio.Task, dict] = {}
+    try:
+        while True:
+            try:
+                for task in [task for task in active if task.done()]:
+                    search = active.pop(task)
+                    error = None if task.cancelled() else task.exception()
+                    if error is not None:
+                        log.error("[miniapp-parse] сбой задачи %s", search["id"], exc_info=error)
+                        store.finish_search(search["id"], None)
+                free_kinds = _SEARCH_KINDS - {search["kind"] for search in active.values()}
+                # За один проход не запускаем больше заданий, чем свободных аккаунтов.
+                for _ in range(min(len(free_kinds), len(_available_clients(set())))):
+                    search = store.claim_search(kinds=free_kinds)
+                    if search is None:
+                        break
+                    free_kinds.remove(search["kind"])
+                    active[asyncio.create_task(_run_cancelable_search(search))] = search
+                if active:
+                    await asyncio.wait(active, timeout=IDLE_SEC, return_when=asyncio.FIRST_COMPLETED)
+                else:
+                    await _run_legacy_once(prewarm=False)
+            except Exception:
+                log.exception("[miniapp-parse] сбой очереди поиска")
+                await asyncio.sleep(10)
+    finally:
+        for task in active:
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
+
+
 async def worker_loop() -> None:
     """Ищет людей для покупателей, у которых нажатий больше, чем найденных людей."""
     stale = store.parse_recover()
     if search_flow():
         store.recover_searches()
+        await _run_parallel_searches()
+        return
     if stale:
         log.info("[miniapp-parse] прерванных перезапуском поисков: %d (повторятся по нажатию)", stale)
     while True:
-        tg = None
-        try:
-            if search_flow():
-                search = store.claim_search()
-                if search:
-                    await _run_cancelable_search(search)
-                    continue
-            tg = store.next_search()
-            if tg is None:
-                # нажатий нет — время заранее поискать тем, кто только ввёл канал
-                if search_flow() or not await _prewarm_once():
-                    await asyncio.sleep(IDLE_SEC)
-                continue
-            user = store.get_user(tg)
-            need = min(store.search_need(tg), MAX_BATCH)
-            upto = store.newest_queued_tap(tg)
-            store.parse_set(tg, "running")
-            got = await find_people(user, need)
-            store.parse_set(tg, "done" if got else "failed")
-            if got < need:
-                _give_up(tg, need - got, upto, "не нашли подходящего человека")
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            log.exception("[miniapp-parse] сбой поиска")
-            if tg is not None:       # иначе то же нажатие запускало бы тот же сбой снова и снова
-                store.parse_set(tg, "failed")
-                _give_up(tg, 1, None, "поиск не удался")
-            await asyncio.sleep(10)
+        await _run_legacy_once(prewarm=True)
+
+
+async def _run_legacy_once(*, prewarm: bool) -> None:
+    tg = None
+    try:
+        tg = store.next_search()
+        if tg is None:
+            if not prewarm or not await _prewarm_once():
+                await asyncio.sleep(IDLE_SEC)
+            return
+        user = store.get_user(tg)
+        need = min(store.search_need(tg), MAX_BATCH)
+        upto = store.newest_queued_tap(tg)
+        store.parse_set(tg, "running")
+        got = await find_people(user, need)
+        store.parse_set(tg, "done" if got else "failed")
+        if got < need:
+            _give_up(tg, need - got, upto, "не нашли подходящего человека")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("[miniapp-parse] сбой поиска")
+        if tg is not None:
+            store.parse_set(tg, "failed")
+            _give_up(tg, 1, None, "поиск не удался")
+        await asyncio.sleep(10)
 
 
 def _give_up(tg: int, count: int, upto: int | None, why: str) -> None:

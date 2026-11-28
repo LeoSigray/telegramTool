@@ -536,10 +536,14 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) ->
     return feed
 
 
-def claim_search() -> dict | None:
+def claim_search(*, kinds: set[str] | None = None) -> dict | None:
+    if kinds is not None and not kinds:
+        return None
+    condition = f" AND kind IN ({','.join('?' for _ in kinds)})" if kinds is not None else ""
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT * FROM mini_searches WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        row = c.execute("SELECT * FROM mini_searches WHERE status='queued'" + condition +
+                        " ORDER BY id LIMIT 1", tuple(kinds or ())).fetchone()
         if row is None:
             return None
         c.execute("UPDATE mini_searches SET status='running' WHERE id=?", (row["id"],))
