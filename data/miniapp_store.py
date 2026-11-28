@@ -500,7 +500,7 @@ def get_search(tg_id: int, search_id: int) -> dict | None:
 def _card_evidence(item: dict) -> dict:
     raw = item.get("evidence")
     if isinstance(raw, dict) and raw.get("kind") in ("request", "activity"):
-        return {key: raw[key] for key in ("kind", "quote", "source", "at", "url", "member_chats", "active_chats", "confirmed_memberships", "target_communities", "source_url")
+        return {key: raw[key] for key in ("kind", "quote", "source", "at", "url", "member_chats", "active_chats", "confirmed_memberships", "target_communities", "source_url", "communities", "communities_unavailable")
                 if key in raw}
     # Старые строки не отличают цитату от внутренней оценки. Восстанавливаем только явные счётчики.
     match = re.match(r"тёплый: пишет в (\d+) чатах ниши, состоит ещё в (\d+);", item.get("why") or "")

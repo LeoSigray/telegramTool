@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -193,6 +194,33 @@ def _warm_cand(uid, st: PersonStats, author, sources: dict, weights: dict, now):
     return c
 
 
+def community_evidence(active: set, member: set, sources: dict) -> tuple[list, int]:
+    """Публичные доказательства без идентификаторов закрытых источников."""
+    groups = defaultdict(list)
+    for sid in sorted(active | member):
+        source = sources.get(sid)
+        if source is not None:
+            key = (source.linked_chat_id or sid) if source.kind == "channel" else sid
+            groups[key].append(sid)
+    rows, missing = [], 0
+    for key, ids in sorted(groups.items()):
+        # Членство под ключом канала получено из его обсуждения (members.py).
+        # Публичный чат обсуждения предпочтительнее ссылки на канал.
+        choices = [sources[sid] for sid in dict.fromkeys([key] + ids) if sid in sources]
+        source = next((s for s in choices if re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_]{3,31}", s.username or "")), None)
+        activity = any(sid in active for sid in ids)
+        membership = any(sid in member and (sources[sid].kind == "group" or
+                         sources[sid].linked_chat_id) for sid in ids)
+        if source is None or not (activity or membership):
+            missing += 1
+            continue
+        rows.append({"title": (source.title or source.username)[:100], "url": source.link(),
+                     "activity": activity, "confirmed_membership": bool(membership),
+                     "scope": "discussion" if source.kind == "channel" else "source"})
+    return rows, missing
+
+
 def confirmed_memberships(member_ids: set, sources: dict) -> int:
     """Считаем только списки участников; канал и его обсуждение — один источник."""
     groups = set()
@@ -228,9 +256,8 @@ def score_all(cands: list, stats: dict, weights: dict, sources: dict, lex, param
         c.chats_active = len(st.active)
         c.chats_member = len(st.member - st.active)
         c.confirmed_memberships = confirmed_memberships(st.member, sources)
-        ids = st.active | st.member
-        c.target_communities = len({(sources[cid].linked_chat_id or cid) if sources[cid].kind == "channel" else cid
-                                    for cid in ids if cid in sources})
+        c.communities, c.communities_unavailable = community_evidence(st.active, st.member, sources)
+        c.target_communities = len(c.communities) + c.communities_unavailable
         c.topic_msgs = st.topic_msgs
         c.member_chats = sorted(sources[ch].label() for ch in st.member - st.active if ch in sources)
         dm = lex.decision_maker.find(bio_lem) if bio_lem else []

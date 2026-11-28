@@ -527,16 +527,33 @@ const SearchFlow = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
+  function communityEvidence(evidence) {
+    const validURL = url => /^https:\/\/t\.me\/[a-z][a-z0-9_]{3,31}$/i.test(url || "");
+    if (!Array.isArray(evidence.communities)) {
+      const count = evidence.target_communities || Math.max(evidence.confirmed_memberships || 0,
+        (evidence.active_chats || 0) + (evidence.member_chats || 0));
+      const saved = validURL(evidence.source_url) ? `<a href="${esc(evidence.source_url)}" target="_blank" rel="noopener noreferrer">${esc(evidence.source || "Источник")} ↗</a> · ` : "";
+      return `<p class="person-source">${saved}${count ? `Целевых сообществ: <b>${fmt(count)}</b> · ` : ""}Список сообществ не сохранён</p>`;
+    }
+    const rows = evidence.communities.filter(row => row && validURL(row.url) && (row.activity === true || row.confirmed_membership === true));
+    const missing = (Number.isInteger(evidence.communities_unavailable) ? Math.max(0, evidence.communities_unavailable) : 0) + evidence.communities.length - rows.length;
+    const count = rows.length + missing;
+    const list = rows.map(row => {
+      const discussion = row.scope === "discussion";
+      const labels = [row.activity === true ? (discussion ? "Писал в обсуждении" : "Писал") : "",
+        row.confirmed_membership === true ? (discussion ? "Участие в обсуждении подтверждено" : "Участие подтверждено") : ""].filter(Boolean).join(" · ");
+      return `<li><a href="${esc(row.url)}" target="_blank" rel="noopener noreferrer">${esc(row.title || "Источник")} ↗</a><span>${labels}</span></li>`;
+    }).join("");
+    const body = `${list ? `<ul>${list}</ul>` : ""}${missing ? `<p class="person-source">Закрытые или недоступные: ${fmt(missing)} · детали не показаны</p>` : ""}`;
+    const summary = `Целевых сообществ: <b>${fmt(count)}</b>`;
+    return count > 1 ? `<details class="person-communities"><summary>${summary}</summary>${body}</details>` :
+      `<div class="person-communities">${body || '<p class="person-source">Подтверждённых источников нет</p>'}</div>`;
+  }
+
   function personEvidence(evidence, index, open) {
     if (!evidence) return '<p class="note person-no-evidence">Контекст этого результата не сохранён</p>';
     if (evidence.kind !== "request") {
-      const count = evidence.target_communities || Math.max(evidence.confirmed_memberships || 0,
-        (evidence.active_chats || 0) + (evidence.member_chats || 0));
-      const url = /^https:\/\/t\.me\/[a-z][a-z0-9_]{3,31}$/i.test(evidence.source_url || "") ? evidence.source_url : "";
-      const signal = count > 1 ? `Целевых сообществ: <b>${fmt(count)}</b>` :
-        url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(evidence.source || "Источник")} ↗</a>` :
-        count === 1 ? "Одно целевое сообщество · публичная ссылка недоступна" : "Источник не сохранён";
-      return `<div class="person-evidence"><span class="person-tag">Активность в нише</span><p class="person-source">${signal}</p></div>`;
+      return `<div class="person-evidence"><span class="person-tag">Активность в нише</span>${communityEvidence(evidence)}</div>`;
     }
     const request = evidence.kind === "request";
     const date = evidence.at && Number.isFinite(Date.parse(evidence.at)) ? when(evidence.at) : "";
@@ -548,7 +565,7 @@ const SearchFlow = (() => {
       ${evidence.quote ? `<blockquote id="person-quote-${index}" class="person-quote${open ? " expanded" : ""}">${esc(evidence.quote)}</blockquote>
         <button type="button" class="person-expand" data-person-expand="${index}" aria-controls="person-quote-${index}" aria-expanded="${open}" ${open ? "" : "hidden"}>${open ? "Скрыть" : "…ещё"}</button>` : ""}
       ${source ? `<p class="person-source">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${source} ↗</a>` : source}</p>` : ""}
-      ${counts ? `<div class="person-counts">${counts}</div>` : ""}</div>`;
+      ${counts ? `<div class="person-counts">${counts}</div>` : ""}${communityEvidence(evidence)}</div>`;
   }
 
   async function collections() {

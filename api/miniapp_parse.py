@@ -122,7 +122,12 @@ def _lead_evidence(candidate) -> dict:
     active = getattr(candidate, "chats_active", 0)
     members = getattr(candidate, "chats_member", 0)
     request = getattr(candidate, "kind", "") == "hot" and bool(getattr(msg, "msg_id", 0))
-    evidence = {"kind": "request" if request else "activity"}
+    evidence: dict = {"kind": "request" if request else "activity"}
+    details = getattr(candidate, "communities", None)
+    if details is not None:
+        evidence["communities"] = details
+        evidence["communities_unavailable"] = getattr(candidate, "communities_unavailable", 0)
+        evidence["target_communities"] = len(details) + evidence["communities_unavailable"]
     confirmed = getattr(candidate, "confirmed_memberships", 0)
     if confirmed:
         evidence["confirmed_memberships"] = confirmed
@@ -133,7 +138,7 @@ def _lead_evidence(candidate) -> dict:
     # Из закрытых источников показываем только сигнал, без текста, имени и ссылки.
     public = re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or "")
     communities = getattr(candidate, "target_communities", 0) or (1 if source else 0)
-    if not request and communities:
+    if details is None and not request and communities:
         evidence["target_communities"] = communities
         if communities == 1 and public:
             evidence["source"] = (source.title or source.username)[:100]

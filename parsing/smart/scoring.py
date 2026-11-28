@@ -74,6 +74,8 @@ class Cand:
     chats_member: int = 0
     confirmed_memberships: int = 0
     target_communities: int = 0
+    communities: Optional[list] = None  # None: детали ещё не собраны (старый путь)
+    communities_unavailable: int = 0
     topic_msgs: int = 0
     member_chats: list = field(default_factory=list)
 
