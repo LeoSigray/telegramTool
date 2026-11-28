@@ -623,7 +623,8 @@ const SearchFlow = (() => {
     const example = S.me.channel?.text || "Здравствуйте! Увидел ваш запрос в Telegram. Он ещё актуален? Если да, могу рассказать, чем помочь.";
     const sheet = $("sheetBody");
     openSheet("search-message");
-    sheet.innerHTML = `<h2>${count === 1 ? "Первое сообщение" : `Сообщение · ${count} получателям`}</h2>
+    sheet.innerHTML = `<div class="outreach-editor-heading"><h2>${count === 1 ? "Первое сообщение" : `Сообщение · ${count} получателям`}</h2>
+      <button class="btn soft" id="outreachCancel" type="button">Отмена</button></div>
       <details ${count === 1 ? "open" : ""}><summary>Получатели · ${count}</summary><ul>${recipients.map(r => `<li>${esc(r.name)}</li>`).join("")}</ul></details>
       <div class="outreach-tools"><button class="btn soft" id="outreachExample" type="button">${last ? "Последний текст" : "Вставить пример"}</button>
         <button class="btn soft" id="outreachClear" type="button">Написать с нуля</button></div>
@@ -660,6 +661,7 @@ const SearchFlow = (() => {
         if (field.isConnected && S.layer === "search-message") confirm();
       }
     }
+    $("outreachCancel").onclick = closeSheet;
     $("outreachExample").onclick = () => { if (!sending) { field.value = (last || example).slice(0, 1000); confirm(); } };
     $("outreachClear").onclick = () => { if (!sending) { field.value = ""; field.focus(); confirm(); } };
     field.oninput = confirm;
