@@ -101,3 +101,15 @@ test('главная показывает онлайн, настройки от�
   assert.match(fx.html(), /id="searchSettingsProject"/);
   assert.doesNotMatch(fx.html(), /id="home-filter-/);
 });
+
+
+test('любая свежесть не сужает окно чтения до одного дня', async () => {
+  let sent;
+  const fx = fixture({kind: 'people', freshness_hours: 0}, (path, method, payload) => {
+    if (method === 'POST') { sent = payload.searches[0]; return Promise.resolve({id: 7}); }
+    return Promise.resolve({items:[{kind:'people', status:'done', count:0}]});
+  });
+  await fx.flow.start();
+  assert.equal(sent.freshness_hours, 0);
+  assert.equal(sent.days, 30);
+});

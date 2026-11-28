@@ -9,6 +9,17 @@ from data import miniapp_store as store
 
 
 class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_people_read_window_handles_old_clients_and_explicit_freshness(self):
+        cases = [({'days': 1, 'freshness_hours': 0}, 30),
+                 ({'days': 1, 'freshness_hours': 24}, 1),
+                 ({'days': 1, 'freshness_hours': 168}, 7),
+                 ({'days': 3}, 3)]
+        with patch.object(parser, 'DAYS', 30):
+            for filters, expected in cases:
+                self.assertEqual(parser._people_read_days(filters), expected)
+        with patch.object(parser, 'DAYS', 45):
+            self.assertEqual(parser._people_read_days({'days': 1, 'freshness_hours': 0}), 45)
+
     async def test_search_batch_gets_60_minutes_split_by_type(self):
         for parts, seconds in ((1, 3600), (2, 1800), (3, 1200)):
             with self.subTest(parts=parts), patch.object(parser, 'MAX_MINUTES', 15), \

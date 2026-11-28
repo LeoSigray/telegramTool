@@ -53,7 +53,7 @@ const SearchFlow = (() => {
     const saved = load("filters:" + kind) || (previous?.kind === kind ? previous : {});
     if (kind === "people") {
       const hours = saved.freshness_hours ?? 168;
-      return {kind, freshness_hours:hours, days:Math.max(1, Math.ceil(hours / 24)), requests_only:saved.requests_only ?? true,
+      return {kind, freshness_hours:hours, days:hours ? Math.ceil(hours / 24) : 30, requests_only:saved.requests_only ?? true,
         language:saved.language || "ru", keywords:saved.keywords || ""};
     }
     return {kind, keywords:saved.keywords || "", source_days:saved.source_days ?? (kind === "groups" ? 7 : 30),
@@ -269,7 +269,7 @@ const SearchFlow = (() => {
     function toggle(name, title, description) {
       return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
     }
-    const audience = choices("freshness_hours", "Свежесть запроса", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Считаем от даты сообщения, а не от даты поиска.") +
+    const audience = choices("freshness_hours", "Свежесть запроса", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Считаем по дате сообщения. «Любая» ищет в стандартном окне без дополнительного фильтра.") +
       toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.");
     const keywords = `<label class="search-field filter-block">Ключевые слова<input name="${mode}-keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
     const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Укажите город явно для локальной выборки.</small></label>`;

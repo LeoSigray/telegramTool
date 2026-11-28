@@ -179,6 +179,14 @@ def _take(tg: int, people: list, need: int, got: int) -> int:
     return taken
 
 
+def _people_read_days(filters: dict) -> int:
+    # Старый клиент отправлял days=1 для «Любая». Сервер не должен сужать это окно.
+    hours = filters.get("freshness_hours")
+    if hours is None:
+        return filters.get("days", DAYS)
+    return (hours + 23) // 24 if hours else DAYS
+
+
 async def find_people(user: dict, need: int, *, search: dict | None = None, items: dict | None = None) -> int:
     """Ищет need новых людей для покупателя. Каждый найденный сразу попадает в его список клиентов
     (по мере нахождения, а не в конце). Возвращает, сколько нашли."""
@@ -220,7 +228,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 parts = (params.brief, filters["brief"], filters["keywords"])
                 params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
                 params.max_minutes = _search_minutes(search)
-                params.days = filters["days"]
+                params.days = _people_read_days(filters)
                 params.languages = filters["language"]
                 if filters["requests_only"]:
                     params.warm = False
