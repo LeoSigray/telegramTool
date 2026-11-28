@@ -191,13 +191,14 @@ class Params:
     retention_days: int = 30          # хранить собранные сообщения не дольше
     db_path: str = DB_PATH
     profiles_dir: str = PROFILES_DIR
+    brief_is_text: bool = False       # приложение передаёт пользовательский текст, а не путь
 
     def __post_init__(self) -> None:
         self.channel = normalize_channel(self.channel)
 
     def brief_text(self) -> str:
         b = (self.brief or "").strip()
-        if b and len(b) < 400 and os.path.isfile(b):
+        if not self.brief_is_text and b and len(b) < 400 and os.path.isfile(b):
             with open(b, "r", encoding="utf-8") as f:
                 return f.read().strip()
         return b
