@@ -21,6 +21,21 @@ class SearchFeedTest(unittest.TestCase):
             self.assertEqual(result['channels'], [])
 
 
+    def test_people_feed_only_exposes_card_evidence(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(store, "DB_PATH", Path(temp) / "feed.db"):
+            store.init_store()
+            item = {'name': 'Имя', 'username': 'hidden', 'user_id': 42, 'why': 'Внутреннее объяснение',
+                    'evidence': {'kind': 'request', 'quote': 'Ищу разработчика', 'source': 'Чат вакансий',
+                                 'at': '2026-11-28T01:02:03+00:00', 'url': 'https://t.me/jobs_chat/5',
+                                 'member_chats': 2, 'active_chats': 1, 'internal': 'private'}}
+            with store._conn() as db:
+                db.execute("INSERT INTO mini_users(tg_id,channel,channel_kind,created_at) VALUES (1,'тема','topic','now')")
+                db.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,status,items) "
+                           "VALUES (1,'people','тема','topic','{}','now','done',?)", (json.dumps([item]),))
+            self.assertEqual(store.search_feed(1)['people'], [{'search_id': 1, 'id': 0, 'name': 'Имя',
+                             'evidence': {k:v for k,v in item['evidence'].items() if k != 'internal'}}])
+
+
 class SearchCancelTest(unittest.TestCase):
     def test_cancel_is_owner_scoped_and_terminal(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(store, "DB_PATH", Path(temp) / "cancel.db"):

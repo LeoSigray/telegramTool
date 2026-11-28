@@ -10,6 +10,7 @@ data/miniapp_store.py — хранилище Mini App «Клиент в один
 одновременных запуска не ушли в минус.
 """
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -496,6 +497,19 @@ def get_search(tg_id: int, search_id: int) -> dict | None:
         return _search_record(row) if row else None
 
 
+def _card_evidence(item: dict) -> dict:
+    raw = item.get("evidence")
+    if isinstance(raw, dict) and raw.get("kind") in ("request", "activity"):
+        return {key: raw[key] for key in ("kind", "quote", "source", "at", "url", "member_chats", "active_chats")
+                if key in raw}
+    # Старые строки не отличают цитату от внутренней оценки. Восстанавливаем только явные счётчики.
+    match = re.match(r"тёплый: пишет в (\d+) чатах ниши, состоит ещё в (\d+);", item.get("why") or "")
+    if match:
+        active, member = map(int, match.groups())
+        return {"kind": "activity", "active_chats": active, "member_chats": member}
+    return {}
+
+
 def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) -> dict:
     """Лента текущего проекта: повторный прогон не дублирует карточки."""
     feed = {kind: [] for kind in ("people", "groups", "channels")}
@@ -527,6 +541,9 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False) ->
                 if kind == "people":
                     entry = {"search_id": row["id"], "id": idx,
                              "name": item.get("name") or "Пользователь Telegram"}
+                    evidence = _card_evidence(item)
+                    if evidence:
+                        entry["evidence"] = evidence
                     if outreach:
                         entry["outreach"] = states.get(identity, "new")
                         entry["conversation_id"] = threads.get(identity)

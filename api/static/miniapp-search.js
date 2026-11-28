@@ -460,6 +460,20 @@ const SearchFlow = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
+  function personEvidence(evidence) {
+    if (!evidence) return '<p class="note person-no-evidence">Контекст этого результата не сохранён</p>';
+    const request = evidence.kind === "request";
+    const date = evidence.at && Number.isFinite(Date.parse(evidence.at)) ? when(evidence.at) : "";
+    const source = [evidence.source, date].filter(Boolean).map(esc).join(" · ");
+    const url = /^https:\/\/t\.me\/[a-z][a-z0-9_]{3,31}\/\d+(?:\?comment=\d+)?$/i.test(evidence.url || "") ? evidence.url : "";
+    const counts = [[evidence.active_chats, "Писал в чатах ниши"], [evidence.member_chats, evidence.active_chats ? "Состоит ещё в чатах ниши" : "Состоит в чатах ниши"]]
+      .filter(([n]) => Number.isInteger(n) && n > 0).map(([n, label]) => `<span>${label}: <b>${fmt(n)}</b></span>`).join("");
+    return `<div class="person-evidence"><span class="person-tag ${request ? "request" : ""}">${request ? "Прямой запрос" : "Активность в нише"}</span>
+      ${request && evidence.quote ? `<blockquote>${esc(evidence.quote)}</blockquote>` : ""}
+      ${source ? `<p class="person-source">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${source} ↗</a>` : source}</p>` : ""}
+      ${counts ? `<div class="person-counts">${counts}</div>` : ""}</div>`;
+  }
+
   async function collections() {
     step = "collections";
     const epoch = ++feedEpoch;
@@ -489,15 +503,17 @@ const SearchFlow = (() => {
           `<button class="btn soft" id="outreachAll" type="button" ${eligible.length > limit ? "disabled" : ""}>${eligible.every(i => picked.has(i)) ? "Снять выбор" : `Выбрать всех · ${eligible.length}`}</button>` : ""}
           <button class="btn soft" id="outreachSelect" type="button">${selecting ? "Отмена" : "Выбрать"}</button></div>` : "";
         const cards = rows.map((item, idx) => {
-          const people = feedKind === "people";
-          const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
-          return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
-            <div class="grow"><b>${esc(item.name)}</b>${people ? "" : `<small>${item.members == null ? "Размер неизвестен" : `${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}`}
-              ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small>`}</div>
-            ${!people ? "" : item.conversation_id ? `<button type="button" class="btn soft search-feed-person" data-outreach-chat="${idx}">Диалог</button>` :
+          if (feedKind === "people") {
+            const action = item.conversation_id ? `<button type="button" class="btn soft search-feed-person" data-outreach-chat="${idx}">Диалог</button>` :
               eligible.includes(idx) ? (selecting ? `<input type="checkbox" class="outreach-check" data-outreach-pick="${idx}" aria-label="Выбрать: ${esc(item.name)}" ${picked.has(idx) ? "checked" : ""}>` :
                 `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>`) :
-              `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`}</article>`;
+              `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`;
+            return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence)}</article>`;
+          }
+          const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
+          return `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
+            <div class="grow"><b>${esc(item.name)}</b><small>${item.members == null ? "Размер неизвестен" : `${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}`}
+              ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small></div></article>`;
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>

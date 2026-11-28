@@ -425,6 +425,19 @@ fieldset.filter-block{border:0;padding-inline:0}
 #searchSettingsProject b{display:block;overflow-wrap:anywhere}
 #searchSettingsProject>small{color:var(--blue-ink);flex:none}
 .filter-save{min-height:48px}
+.search-person{display:grid;gap:12px;min-width:0;padding:13px 14px}
+.search-person header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}
+.search-person header .ava{width:36px;height:36px}
+.search-person header>b{overflow-wrap:anywhere;line-height:1.25}
+.search-person header>.note{margin:0;max-width:72px;text-align:right;font-size:12px}
+.search-person .search-feed-person{width:auto;min-height:44px;padding:0 10px;font-size:13px}
+.person-evidence{display:grid;gap:7px;justify-items:start;min-width:0}
+.person-tag{padding:4px 8px;border-radius:8px;background:var(--line);font-size:11px;font-weight:700;color:var(--ink2)}
+.person-tag.request{background:var(--blue-soft);color:var(--blue-ink)}
+.person-evidence blockquote{margin:0;padding:7px 0 7px 10px;border-inline-start:2px solid var(--blue);font-size:15px;line-height:1.4;overflow-wrap:anywhere;max-width:100%}
+.person-source,.person-counts,.person-no-evidence{margin:0;font-size:12px;color:var(--ink2);overflow-wrap:anywhere}
+.person-source a{color:var(--blue-ink)}
+.person-counts{display:flex;flex-wrap:wrap;gap:5px 12px}
 .search-card{display:flex;align-items:center;gap:12px;text-align:left;padding:14px 16px;width:100%}
 .search-card b,.search-card small{display:block;overflow-wrap:anywhere}
 .search-card small{font-size:14px;color:var(--ink2);margin-top:4px}
@@ -583,7 +596,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=search-filters-3"></script>
+<script src="static/miniapp-search.js?v=people-evidence-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

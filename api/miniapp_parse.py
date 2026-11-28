@@ -116,6 +116,27 @@ def _params(user: dict, people: int = 1) -> Params:
     return params
 
 
+def _lead_evidence(candidate) -> dict:
+    msg = candidate.msg
+    source = getattr(candidate, "source", None)
+    active = getattr(candidate, "chats_active", 0)
+    members = getattr(candidate, "chats_member", 0)
+    request = getattr(candidate, "kind", "") == "hot" and bool(getattr(msg, "msg_id", 0))
+    evidence = {"kind": "request" if request else "activity"}
+    if active:
+        evidence["active_chats"] = active
+    if members:
+        evidence["member_chats"] = members
+    # Из закрытых источников показываем только сигнал, без текста, имени и ссылки.
+    if request and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", getattr(source, "username", "") or ""):
+        evidence["quote"] = " ".join((msg.text or "").split())[:220]
+        evidence["source"] = (source.title or source.username)[:100]
+        evidence["url"] = msg.link(source)
+        if msg.date:
+            evidence["at"] = msg.date.isoformat()
+    return evidence
+
+
 def _to_leads(people: list) -> list[dict]:
     out = []
     for c in people:
@@ -125,7 +146,7 @@ def _to_leads(people: list) -> list[dict]:
         quote = " ".join((c.msg.text or "").split())[:200] if getattr(c.msg, "msg_id", 0) else ""
         out.append({"username": au.username, "user_id": c.msg.sender_id, "name": au.name,
                     "tier": getattr(c, "tier", "C"), "interest": getattr(c, "interest", 0.0),
-                    "why": quote or getattr(c, "why", "")})
+                    "why": quote or getattr(c, "why", ""), "evidence": _lead_evidence(c)})
     return out
 
 
