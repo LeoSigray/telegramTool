@@ -91,22 +91,17 @@ const SearchFlow = (() => {
   }
 
   function homeFilters() {
-    const kinds = selectedKinds();
-    if (kinds.length === 1) { filters(kinds[0], null, true); return; }
-    open("home-filters");
-    display("Настройки поиска", kinds.map(kind => button("home-filter-" + kind, feedLabels[kind], "soft")).join(""));
-    for (const kind of kinds) $("home-filter-" + kind).onclick = () => filters(kind, null, true);
+    filters(Object.keys(modes).filter(kind => selectedKinds().includes(kind)), null, true);
   }
 
   function renderHome() {
     const channel = S.me.channel;
     const ready = channel?.status === "ready";
     const building = channel?.status === "building";
-    const orb = $("orb"), plaque = $("plaque"), project = $("searchHomeProject");
-    plaque.hidden = true;
-    project.hidden = false;
-    $("searchHomeTitle").textContent = channel?.handle ? (channel.kind === "channel" ? "@" : "") + channel.handle : "Укажите канал или нишу";
-    $("searchHomeEdit").onclick = () => openProject("home");
+    const orb = $("orb"), plaque = $("plaque");
+    plaque.hidden = false;
+    plaque.className = "plaque single search-status";
+    plaque.innerHTML = `<div class="txt"><i class="search-online" aria-hidden="true"></i>${fmt(S.me.search_flow.online)} онлайн</div>`;
     const kinds = selectedKinds();
     orb.disabled = !ready || !kinds.length || submitting || !!homeJob;
     S.orbMode = "";
@@ -130,8 +125,8 @@ const SearchFlow = (() => {
       };
     }
     const setup = $("searchSetupBtn");
-    setup.hidden = !ready;
-    setup.disabled = !!homeJob || !kinds.length;
+    setup.hidden = false;
+    setup.disabled = !!homeJob;
     $("homeFilterSummary").textContent = kinds.map(id => {
       const f = configFor(id);
       const summary = id === "people" ? [f.freshness_hours ? (f.freshness_hours === 24 ? "за 24 часа" : `за ${Math.ceil(f.freshness_hours/24)} дн.`) : "без ограничения"] :
@@ -141,7 +136,7 @@ const SearchFlow = (() => {
       if (f.min_members) summary.push(`от ${fmt(f.min_members)}`);
       if (f.comments_only) summary.push("с комментариями");
       return kinds.length > 1 ? `${feedLabels[id]}: ${summary.join(", ")}` : summary.join(" · ");
-    }).join(" · ");
+    }).join(" · ") || (ready ? "Канал или ниша" : "Укажите канал или нишу");
     setup.onclick = homeFilters;
     renderHomeSearch();
     if (ready) {
@@ -220,7 +215,10 @@ const SearchFlow = (() => {
           });
           S.me.channel = result.channel;
           remember("onboarding", true);
-          if (S.tab === "search" && step === "project") options();
+          if (S.tab === "search" && step === "project") {
+            if (from === "settings") homeFilters();
+            else options();
+          }
         } catch (error) {
           const element = form.querySelector("#searchProjectError");
           element.textContent = error.message;
@@ -260,44 +258,64 @@ const SearchFlow = (() => {
       {keywords:["Ключевые слова", "Ключевые слова"],min_members:["Подписчики", "Минимум подписчиков"],source_days:["Активность", "Последняя публикация"]};
   }
 
-  function filters(mode, focusName, fromHome = false) {
-    filtersFromHome = fromHome;
-    open("filters");
-    const config = configFor(mode);
+  function filterSection(mode, config) {
     const people = mode === "people", groups = mode === "groups";
     function choices(name, title, options, current, hint = "") {
       const vals = [...options];
       if (!vals.some(([v]) => v === current)) vals.splice(-1, 0, [current, String(current)]);
       return `<fieldset class="filter-block"><legend>${title}</legend>${hint ? `<p class="note">${hint}</p>` : ""}
-        <div class="filter-chips">${vals.map(([v,l]) => `<label><input type="radio" name="${name}" value="${v}" ${v===current ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></fieldset>`;
+        <div class="filter-chips">${vals.map(([v,l]) => `<label><input type="radio" name="${mode}-${name}" value="${v}" ${v===current ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></fieldset>`;
     }
     function toggle(name, title, description) {
-      return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
+      return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
     }
     const audience = choices("freshness_hours", "Свежесть запроса", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Считаем от даты сообщения, а не от даты поиска.") +
       toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.");
-    const keywords = `<label class="search-field filter-block">Ключевые слова<input name="keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
-    const city = `<label class="search-field filter-block">Город<input name="city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Укажите город явно для локальной выборки.</small></label>`;
-    const minimum = `<label class="search-field filter-block">${groups ? "Минимум участников" : "Минимум подписчиков"}<input name="min_members" class="field" type="number" inputmode="numeric" min="0" max="500000" value="${config.min_members ?? 0}"><small>0 — без ограничения.</small></label>`;
+    const keywords = `<label class="search-field filter-block">Ключевые слова<input name="${mode}-keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
+    const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Укажите город явно для локальной выборки.</small></label>`;
+    const minimum = `<label class="search-field filter-block">${groups ? "Минимум участников" : "Минимум подписчиков"}<input name="${mode}-min_members" class="field" type="number" inputmode="numeric" min="0" max="500000" value="${config.min_members ?? 0}"><small>0 — без ограничения.</small></label>`;
     const last = choices("source_days", groups ? "Активность чата" : "Последняя публикация", [[7,"7 дней"],[30,"30 дней"],[0,"Любая"]], config.source_days,
       groups ? "Когда в чате последний раз писали." : "Когда в Telegram вышел последний пост.");
     const sourceFields = keywords + (groups ? city : minimum) + last + (groups ? `<details class="filter-more"><summary>Дополнительно</summary>${minimum}</details>` :
       toggle("comments_only", "Есть комментарии", "Ищем каналы с комментариями под недавними постами."));
-    display(`Фильтры · ${feedLabels[mode]}`, `<p class="note filter-intro">${modes[mode].note}</p><form id="searchFilters" class="search-stack filter-form">
-      ${people ? audience : sourceFields}<button type="submit" class="btn primary filter-save">Сохранить фильтры</button></form>`);
+    return `<section class="filter-section search-stack" data-filter-section="${mode}">
+      <h2>${feedLabels[mode]}</h2><p class="note filter-intro">${modes[mode].note}</p>${people ? audience : sourceFields}</section>`;
+  }
+
+  function filters(selection, focusName, fromHome = false) {
+    const kinds = Array.isArray(selection) ? selection : [selection];
+    const configs = kinds.map(configFor);
+    filtersFromHome = fromHome;
+    open("filters");
+    const project = S.me.channel;
+    const name = project?.handle ? (project.kind === "channel" ? "@" : "") + project.handle : "Не указана";
+    const projectRow = fromHome ? `<button id="searchSettingsProject" class="card search-home-setup" type="button">
+      <span><small>${project?.kind === "channel" ? "Ваш канал" : "Ваша ниша"}</small><b>${esc(name)}</b></span>
+      <small>${project?.handle ? "Изменить" : "Указать"}</small></button>` : "";
+    const body = configs.map(config => filterSection(config.kind, config)).join("");
+    display(fromHome ? "Настройки поиска" : `Фильтры · ${feedLabels[selection]}`, projectRow + (kinds.length ?
+      `<form id="searchFilters" class="search-stack filter-form">${body}<button type="submit" class="btn primary filter-save">Сохранить фильтры</button></form>` : ""));
+    if (fromHome) $("searchSettingsProject").onclick = () => openProject("settings");
+    if (!kinds.length) return;
     const form = $("searchFilters");
-    if (focusName) form.elements.namedItem(focusName)?.focus?.();
+    if (focusName) form.elements.namedItem(`${selection}-${focusName}`)?.focus?.();
     form.onsubmit = event => {
       event.preventDefault();
       const data = new FormData(form);
-      settings = people ? {...config, freshness_hours:Number(data.get("freshness_hours")), requests_only:data.has("requests_only")} :
-        {...config, keywords:String(data.get("keywords") || "").trim(), city:String(data.get("city") || "").trim(),
-          source_days:Number(data.get("source_days")), min_members:Number(data.get("min_members") || 0), comments_only:data.has("comments_only")};
-      remember("settings", settings);
-      remember("filters:" + mode, settings);
-      if (!fromHome) {
-        homeKind = [mode];
-        remember("homeChoice", {kinds:homeKind});
+      for (const config of configs) {
+        const mode = config.kind;
+        const get = field => data.get(`${mode}-${field}`);
+        const has = field => data.has(`${mode}-${field}`);
+        const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), requests_only:has("requests_only")} :
+          {...config, keywords:String(get("keywords") || "").trim(), city:String(get("city") || "").trim(),
+            source_days:Number(get("source_days")), min_members:Number(get("min_members") || 0), comments_only:has("comments_only")};
+        remember("filters:" + mode, next);
+        if (!fromHome) {
+          settings = next;
+          remember("settings", next);
+          homeKind = [mode];
+          remember("homeChoice", {kinds:homeKind});
+        }
       }
       showTab("home");
     };
@@ -635,12 +653,13 @@ const SearchFlow = (() => {
   function canGoBack() { return S.tab === "search"; }
   function activeTab() {
     if (step === "details") return detailsFrom;
-    return step === "project" ? projectFrom : "home";
+    return step === "project" && projectFrom === "profile" ? "profile" : "home";
   }
   function back() {
     if (step === "filters" && filtersFromHome) showTab("home");
     else if (step === "filters") options();
     else if (step === "details") showTab(detailsFrom);
+    else if (step === "project" && projectFrom === "settings") homeFilters();
     else if (step === "project") showTab(projectFrom);
     else showTab("home");
   }

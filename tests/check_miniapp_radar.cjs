@@ -89,3 +89,15 @@ test('несколько типов уходят одной задачей, от
   assert.equal(fx.$('homeSearchRadar').hidden,true);
   assert.match(fx.$('hint').textContent,/Поиск отменён/);
 });
+
+
+test('главная показывает онлайн, настройки открывают все выбранные блоки сразу', () => {
+  const fx = fixture({kinds:['channels','groups','people']}, () => assert.fail('не должен запускать поиск'));
+  fx.flow.renderHome();
+  assert.match(fx.$('plaque').innerHTML, /онлайн/);
+  assert.equal(fx.$('plaque').hidden, false);
+  fx.$('searchSetupBtn').onclick();
+  assert.match(fx.html(), /data-filter-section="people"[\s\S]*data-filter-section="groups"[\s\S]*data-filter-section="channels"/);
+  assert.match(fx.html(), /id="searchSettingsProject"/);
+  assert.doesNotMatch(fx.html(), /id="home-filter-/);
+});
