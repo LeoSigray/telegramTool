@@ -135,6 +135,8 @@ class Params:
                                       # до «посоветуйте», «подскажите», «кто делает»
     # пересечения: кто есть в нескольких чатах ниши (списки участников — без вступления в чаты)
     prioritize_saved_sources: bool = False
+    radar_continuous: bool = False   # радар заканчивает пакет по внешнему таймеру или отмене
+    radar_keywords: tuple[str, ...] = ()
     members: bool = True
     min_confirmed_memberships: int = 0  # активность без списка участников не считается
     members_chats: int = 12           # у скольких лучших чатов ниши брать участников

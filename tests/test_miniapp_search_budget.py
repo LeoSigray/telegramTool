@@ -56,6 +56,57 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state.seeds[1]['saved'])
         self.assertEqual(client.get_entity.await_count, 2)
 
+    async def test_telegram_keyword_round_runs_with_youtube_enabled(self):
+        from parsing.smart import discovery as d
+        from parsing.smart.settings import Params
+        params = Params(channel='topic-1', web_search=True, search_messages=False)
+        ctx = d.DiscoveryState(set())
+        client = AsyncMock(return_value=NS(chats=[]))
+        with (patch.object(d, '_web_candidates', new_callable=AsyncMock) as web,
+              patch.object(d, '_pause', new_callable=AsyncMock)):
+            queue, _ = await d.discover_round(client, NS(), params, NS(catalog=Mock(return_value=[])),
+                                              NS(), Mock(), ctx, ['вакансии iOS'], via_web=False)
+        self.assertEqual(queue, [])
+        web.assert_not_called()
+        self.assertEqual(client.await_args.args[0].q, 'вакансии iOS')
+
+    async def test_empty_people_pass_waits_for_external_timeout(self):
+        search = {'id': 8, 'tg_id': 1, 'kind': 'people', 'project': 'тема',
+                  'project_kind': 'topic', 'filters': {}, 'items': []}
+        with patch.object(parser, '_search_minutes', return_value=.0005), \
+                patch.object(parser, 'find_people', new_callable=AsyncMock) as find, \
+                patch.object(store, 'finish_search') as finish:
+            job = asyncio.create_task(parser._run_search(search))
+            await asyncio.sleep(0)
+            self.assertFalse(job.done())
+            finish.assert_not_called()
+            await job
+            find.assert_awaited_once()
+            finish.assert_called_once_with(8, [])
+
+    async def test_people_sleep_is_cancelable_and_does_not_finish_as_done(self):
+        search = {'id': 9, 'tg_id': 1, 'kind': 'people', 'project': 'тема',
+                  'project_kind': 'topic', 'filters': {}, 'items': []}
+        with patch.object(parser, 'find_people', new_callable=AsyncMock) as find, \
+                patch.object(store, 'finish_search') as finish:
+            job = asyncio.create_task(parser._run_search(search))
+            await asyncio.sleep(0)
+            job.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await job
+            find.assert_awaited_once()
+            finish.assert_not_called()
+
+    def test_radar_collects_more_than_five_unique_people(self):
+        search = {'id': 4, 'filters': {'requests_only': False, 'min_chats': 0}}
+        found = [NS(author=NS(name=f'test{i}', username=f'test{i}'),
+                    msg=NS(date=None, msg_id=0, sender_id=i), kind='warm') for i in range(8)]
+        items = {}
+        with patch.object(parser.an, 'already_contacted', return_value=set()), patch.object(parser.an, 'is_suppressed', return_value=False):
+            parser._collect_people(found, search, items, None)
+            parser._collect_people(found, search, items, None)
+        self.assertEqual(len(items), 8)
+
     async def test_people_read_window_handles_old_clients_and_explicit_freshness(self):
         cases = [({'days': 1, 'freshness_hours': 0}, 30),
                  ({'days': 1, 'freshness_hours': 24}, 1),

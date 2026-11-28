@@ -184,7 +184,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
     запасом (params.reserve); так их забирает мини-приложение. on_found(people) — отдаёт людей
     по мере нахождения: как только после полной проверки появляется кто-то новый, не дожидаясь
     конца прогона (каждый человек приходит один раз); с ним поиск заканчивается, когда отдано
-    params.people человек. handle_signals=False — не трогать Ctrl+C: нужно, когда парсинг идёт внутри
+    params.people человек, кроме непрерывного режима радара. handle_signals=False — не трогать Ctrl+C: нужно, когда парсинг идёт внутри
     чужого процесса (веб-сервиса), у которого свои обработчики сигналов."""
     if not params.channel:
         raise RuntimeError("не указан канал клиента")
@@ -346,6 +346,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
         state = None
         empty_rounds = 0
         refills = 0
+        web_refills = 0
         if params.offline or params.finish:
             # прочитанные раньше: «взят» и «в очереди», но уже прочитанные (запуск прервали)
             report = store.load_decisions(params.channel)
@@ -371,12 +372,15 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                     queue.extend(await saved_seed_queue(client, state, params, log))
                     report.extend(src for src, _ in queue)
 
-        async def take_queries() -> list:
+        async def take_queries(*, telegram=False) -> list:
             """Следующая порция запросов; если пул кончился, просим нейросеть новые."""
             nonlocal refills
-            if params.web_search:
+            if params.web_search and not telegram:
                 return await take_web_queries()
-            pool = build_queries(profile, params)
+            def title_pool():
+                return list(dict.fromkeys([*params.radar_keywords, *getattr(profile, "search_queries", []),
+                                            *build_queries(profile, params)])) if telegram else build_queries(profile, params)
+            pool = title_pool()
             unused = [q for q in pool if q.lower() not in state.used]
             if not unused and refills < params.query_refills:
                 refills += 1
@@ -387,21 +391,21 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                                               good, params.queries_target, params.languages, "chats")
                 profile.community_queries = list(profile.community_queries) + more
                 profile.save(ppath)
-                unused = [q for q in build_queries(profile, params) if q.lower() not in state.used]
+                unused = [q for q in title_pool() if q.lower() not in state.used]
             return unused[:params.queries_per_round]
 
         async def take_web_queries() -> list:
             """Порция запросов для поисковика; пул кончился — нейросеть пишет новые."""
-            nonlocal refills
+            nonlocal web_refills
             yt = params.source == "youtube"
             field_name = "yt_queries" if yt else "web_queries"
             gen = generate_yt_queries if yt else generate_web_queries
             unused = [q for q in getattr(profile, field_name) if q.lower() not in state.used]
-            if not unused and refills < params.query_refills:
-                refills += 1
+            if not unused and web_refills < params.query_refills:
+                web_refills += 1
                 good = [s.title for s in read if s.y_est > 0][:12]
                 log.info("интернет", f"запросы для поисковика кончились — просим "
-                                     f"{params.web_queries_target} новых (догенерация {refills} из "
+                                     f"{params.web_queries_target} новых (догенерация {web_refills} из "
                                      f"{params.query_refills})")
                 pool_now = getattr(profile, field_name)
                 more = await gen(profile, use_llm, log, set(state.used) | {q.lower() for q in pool_now},
@@ -411,28 +415,50 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                 unused = [q for q in getattr(profile, field_name) if q.lower() not in state.used]
             return unused[:params.web_queries_per_round]
 
+        async def radar_round():
+            # Граф и YouTube не вытесняют прямой поиск в Telegram даже когда дают находки.
+            modes = ("telegram", "graph", "web") if params.web_search else ("telegram", "graph")
+            start = state.round % len(modes)
+            for mode in modes[start:] + modes[:start]:
+                if mode == "graph":
+                    if params.graph and state.frontier(params):
+                        return await graph_round(client, profile, params, store, lex, log, state)
+                else:
+                    queries = await take_queries(telegram=(mode == "telegram"))
+                    if queries:
+                        return await discover_round(client, profile, params, store, lex, log, state,
+                                                    queries, via_web=(mode == "web"))
+            return None
+
         async def new_round() -> bool:
             """Новый раунд поиска. False — искать больше нечем."""
             nonlocal empty_rounds
             if (params.offline or params.finish or stop["v"] or state.round >= params.max_rounds
-                    or empty_rounds >= params.max_empty_rounds):
+                    or (not params.radar_continuous and empty_rounds >= params.max_empty_rounds)
+                    or (params.radar_continuous and state.stop)):
                 return False
-            # зёрен достаточно (или поиск буксует) — идём по графу от зёрен;
-            # иначе ищем новые чаты по запросам, пока не наберётся min_seeds
-            graph_ready = params.graph and state.frontier(params) and (
-                len(state.seeds) >= params.min_seeds or empty_rounds >= 1)
-            if graph_ready:
-                q, rej = await graph_round(client, profile, params, store, lex, log, state)
+            if params.radar_continuous:
+                found = await radar_round()
+                if found is None:
+                    return False
+                q, rej = found
             else:
-                queries = await take_queries()
-                if queries:
-                    q, rej = await discover_round(client, profile, params, store, lex, log, state,
-                                                  queries)
-                elif params.graph and state.frontier(params):
+                # зёрен достаточно (или поиск буксует) — идём по графу от зёрен;
+                # иначе ищем новые чаты по запросам, пока не наберётся min_seeds
+                graph_ready = params.graph and state.frontier(params) and (
+                    len(state.seeds) >= params.min_seeds or empty_rounds >= 1)
+                if graph_ready:
                     q, rej = await graph_round(client, profile, params, store, lex, log, state)
                 else:
-                    log.warn("поиск", "новые запросы закончились, расширять граф не от чего")
-                    return False
+                    queries = await take_queries()
+                    if queries:
+                        q, rej = await discover_round(client, profile, params, store, lex, log, state,
+                                                      queries)
+                    elif params.graph and state.frontier(params):
+                        q, rej = await graph_round(client, profile, params, store, lex, log, state)
+                    else:
+                        log.warn("поиск", "новые запросы закончились, расширять граф не от чего")
+                        return False
             queue.extend(q)
             report.extend(rej)
             report.extend(src for src, _ in q)
@@ -549,7 +575,8 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             all_u = [c for c in ranked if c.author and c.author.username]
             no_u = [c for c in ranked if not (c.author and c.author.username) and c.eligible
                     and c.interest >= params.min_interest]
-            result = [c for c in all_u if c.eligible and c.interest >= params.min_interest][:params.people]
+            result = [c for c in all_u if c.eligible and c.interest >= params.min_interest
+                      and (not params.radar_continuous or c.msg.sender_id not in sent_ids)][:params.people]
             taken = {id(c) for c in result}
             reserve = [c for c in all_u if id(c) not in taken][:params.reserve] if params.reserve else []
             n_hot = sum(1 for c in result if c.kind == "hot")
@@ -622,6 +649,10 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             if not fresh:
                 return
             sent_ids.update(c.msg.sender_id for c in fresh)
+            if params.radar_continuous:
+                for sid in {c.msg.source_id for c in fresh}:
+                    store.save_seed(params.channel, sid, 1.0, 0)
+                    store.mark_productive(sid)
             log.info("отдача", f"найден(о) {len(fresh)}: отдаём сразу, всего отдано {len(sent_ids)} "
                                f"из {params.people}")
             on_found(fresh)
@@ -632,11 +663,11 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             log.info("сбор", f"прочитано источников: {len(read)}, подходящих людей: {have} "
                              f"(нужно {params.people}, с запасом {goal}), раундов поиска: "
                              f"{state.round}")
-            if on_found is not None and have > checked:
+            if on_found is not None and (have > checked or params.radar_continuous):
                 # по правилам кто-то уже подходит: проверяем по-настоящему и отдаём сразу
                 checked = have
                 await hand_over(await checked_pass())
-                if len(sent_ids) >= params.people:
+                if not params.radar_continuous and len(sent_ids) >= params.people:
                     break
             if have >= goal and on_found is None:
                 break

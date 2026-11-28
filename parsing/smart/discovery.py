@@ -809,7 +809,7 @@ async def _web_candidates(client, queries: list, pool: _Pool, params, store, log
 
 
 async def discover_round(client, profile, params, store, lex, log, state: DiscoveryState,
-                          queries: list):
+                          queries: list, *, via_web: bool | None = None):
     """Один раунд поиска: запросы → кандидаты → отбор → проба → граф.
     Возвращает (очередь [(Source, entity)] по убыванию пользы, отброшенные для отчёта)."""
     from telethon.tl.functions.contacts import SearchRequest
@@ -845,11 +845,12 @@ async def discover_round(client, profile, params, store, lex, log, state: Discov
 
         # поиск через интернет: статьи и подборки, где люди советуют чаты
         n_search = 0
-        web_ok = params.web_search
+        use_web = params.web_search if via_web is None else via_web
+        web_ok = use_web
         if web_ok:
             n_web = await _web_candidates(client, queries, pool, params, store, log, state)
             web_ok = n_web is not None
-        if params.web_search and not web_ok:
+        if use_web and not web_ok:
             log.warn("источники", f"{'YouTube' if params.source == 'youtube' else 'поиск в интернете'} "
                                   "недоступен — в этом раунде ищем по названиям в Telegram")
             from .profile import _fallback_queries

@@ -203,7 +203,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
     tg = user["tg_id"]
     tried: set[str] = set()
     got = len(items) if items is not None else 0
-    if got >= need:
+    if search is None and got >= need:
         return got
     completed = False
     profile_error = None
@@ -234,7 +234,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                     pass
                 continue                      # name уже в tried: следующий заход возьмёт другой аккаунт
 
-            params = _params(user, need - got)
+            params = _params(user, need if search else need - got)
             if search:
                 filters = search["filters"]
                 parts = (params.brief, filters["brief"], filters["keywords"])
@@ -242,6 +242,9 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 params.max_minutes = _search_minutes(search)
                 params.days = _people_read_days(filters)
                 params.prioritize_saved_sources = True
+                params.radar_continuous = True
+                params.radar_keywords = tuple(dict.fromkeys(
+                    q.strip()[:100] for q in re.split(r"[,;\n·]+", filters["keywords"]) if q.strip()))[:5]
                 params.min_confirmed_memberships = filters.get("min_chats", 0)
                 params.languages = filters["language"]
                 if filters["requests_only"]:
@@ -256,7 +259,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                     got += _take(tg, people, need, got)
                 elif search["kind"] == "people":
                     before = len(items)
-                    _collect_people(people, search, items, need)
+                    _collect_people(people, search, items, None)
                     got = len(items)
                     if got > before:
                         store.publish_search_people(search["id"], list(items.values()))
@@ -294,7 +297,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
     return got
 
 
-def _collect_people(people: list, search: dict, items: dict, limit: int) -> None:
+def _collect_people(people: list, search: dict, items: dict, limit: int | None) -> None:
     filters = search["filters"]
     matched = [person for person in people if
                fresh_enough(person.msg.date, filters.get("freshness_hours", 0)) and
@@ -305,7 +308,7 @@ def _collect_people(people: list, search: dict, items: dict, limit: int) -> None
     leads = _to_leads(matched)
     contacted = an.already_contacted([lead["username"].lower() for lead in leads]) if leads else set()
     for lead in leads:
-        if len(items) >= limit:
+        if limit is not None and len(items) >= limit:
             break
         username = lead["username"].lower()
         if username in contacted or an.is_suppressed(username):
@@ -381,16 +384,20 @@ async def _run_search(search: dict) -> None:
                 await _find_sources(user, search, items)
                 store.finish_search(search["id"], list(items.values()))
                 return
-            try:
-                await find_people(user, MAX_BATCH, search=search, items=items)
-            except ChannelProfileUnavailable:
-                brief = search["filters"]["brief"].strip()
-                if user["channel_kind"] != "channel" or not brief:
-                    raise
-                log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
-                await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
-                                  search=search, items=items)
-        store.finish_search(search["id"], list(items.values()))
+            # Каждый проход ограничен по запросам. Пустой проход не завершает задачу:
+            # ждём новые сообщения и обновлённые источники, не крутим сеть без пауз.
+            while True:
+                try:
+                    await find_people(user, MAX_BATCH, search=search, items=items)
+                except ChannelProfileUnavailable:
+                    brief = search["filters"]["brief"].strip()
+                    if user["channel_kind"] != "channel" or not brief:
+                        raise
+                    log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
+                    await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
+                                      search=search, items=items)
+                log.info("[miniapp-parse] поиск %s: проход закончен, сохранено %s; ждём перед продолжением", search["id"], len(items))
+                await asyncio.sleep(90)
     except TimeoutError:
         log.warning("[miniapp-parse] поиск %s (%s): лимит %g мин, сохранено %s",
                     search["id"], search["kind"], _search_minutes(search), len(items))
