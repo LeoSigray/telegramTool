@@ -16,6 +16,8 @@ import signal
 import sys
 from datetime import datetime, timedelta, timezone
 
+from telethon.errors import ChannelPrivateError, UsernameInvalidError, UsernameNotOccupiedError
+
 from . import interest, scoring
 from .audience import exclude_audience, load_audience
 from .enrich import enrich_authors, refresh_access
@@ -33,6 +35,22 @@ from .runlog import RunLog
 from .settings import OUT_DIR, Params
 from .store import Store
 from .textproc import Lexicon, lemmatizer
+
+
+class ChannelProfileUnavailable(RuntimeError):
+    """Текущий клиент Telegram не смог открыть канал для построения профиля."""
+
+
+async def _build_profile(client, params, lex, log, use_llm):
+    try:
+        return await build_profile(client, params, lex, log, use_llm)
+    except (ChannelPrivateError, UsernameInvalidError, UsernameNotOccupiedError) as error:
+        raise ChannelProfileUnavailable(str(error)) from error
+    except ValueError as error:
+        # Telethon преобразует UsernameNotOccupiedError при get_entity в ValueError.
+        if isinstance(error.__cause__, UsernameNotOccupiedError):
+            raise ChannelProfileUnavailable(str(error)) from error
+        raise
 
 
 def default_out(channel: str) -> str:
@@ -159,7 +177,7 @@ def _rank_people(read: list, store, profile, lex, params, now, own_ids, audience
 
 
 async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_people=None,
-                          on_found=None, handle_signals: bool = True) -> str:
+                          on_found=None, handle_signals: bool = True, on_sources=None) -> str:
     """Полный прогон. Возвращает путь к Excel.
 
     on_people(people) — вызывается перед записью отчёта со списком найденных людей и следом
@@ -242,7 +260,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
         elif params.offline:
             raise RuntimeError(f"нет сохранённого профиля {ppath} — сначала запустите без --offline")
         else:
-            profile = await build_profile(client, params, lex, log, use_llm)
+            profile = await _build_profile(client, params, lex, log, use_llm)
             profile.save(ppath)
             log.info("профиль", f"сохранён: {ppath}")
         changed = reset_if_outdated(profile, log)
@@ -669,6 +687,8 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             log.warn("итог", f"нашлось {len(result)} из {params.people} нужных людей")
         if on_people is not None:
             on_people(result + reserve)
+        if on_sources is not None:
+            on_sources(report)
         log.info("отчёт", f"сохраняю {out_path}")
         path = write_report(out_path, result, no_u, prep.dropped, report, cqi, profile, params, log,
                             junk_metrics, reserve, final["chat_info"], final["pairs"])
