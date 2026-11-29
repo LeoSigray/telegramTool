@@ -51,6 +51,7 @@ test('без настроек радар предлагает выбор, не �
   assert.equal(fx.$('orb').disabled, false);
   fx.$('searchSetupBtn').onclick();
   assert.match(fx.html(), /Минимум подписчиков/);
+  assert.match(fx.html(), /Цель поиска/);
   fx.flow.back();
   assert.equal(fx.S.tab, 'home');
   assert.match(fx.$('searchHomeTypes').innerHTML, /id="home-kind-channels"[^>]+aria-pressed="true"/);

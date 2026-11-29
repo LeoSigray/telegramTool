@@ -242,6 +242,8 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
             params = _params(user, need if search else need - got)
             if search:
                 filters = search["filters"]
+                params.goal = filters.get("goal", "")
+                params.profile_scope = str(tg) if params.goal else ""
                 parts = (params.brief, filters["brief"], filters["keywords"])
                 params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
                 params.max_minutes = _search_minutes(search)
@@ -252,10 +254,8 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                     q.strip()[:100] for q in re.split(r"[,;\n·]+", filters["keywords"]) if q.strip()))[:5]
                 params.min_confirmed_memberships = filters.get("min_chats", 0)
                 params.languages = filters["language"]
-                if filters["requests_only"]:
+                if _people_mode(filters) == "requests":
                     params.warm = False
-                    if not params.min_confirmed_memberships:
-                        params.members = False
                 params.out = os.path.join(OUT_DIR, f"mini-search-{search['id']}.xlsx")
 
             def on_found(people: list) -> None:
@@ -302,12 +302,18 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
     return got
 
 
+def _people_mode(filters: dict) -> str:
+    return filters.get("people_mode") or ("requests" if filters.get("requests_only") else "mixed")
+
+
 def _collect_people(people: list, search: dict, items: dict, limit: int | None) -> None:
     filters = search["filters"]
+    mode = _people_mode(filters)
     matched = [person for person in people if
-               fresh_enough(person.msg.date, filters.get("freshness_hours", 0)) and
-               (not filters["requests_only"] or person.kind == "hot")
-               and getattr(person, "confirmed_memberships", 0) >= filters.get("min_chats", 0)]
+               (person.kind != "hot" or fresh_enough(person.msg.date, filters.get("freshness_hours", 0))) and
+               (mode != "requests" or person.kind == "hot") and
+               (mode != "audience" or person.kind != "hot") and
+               (person.kind == "hot" or getattr(person, "confirmed_memberships", 0) >= filters.get("min_chats", 0))]
     if len(matched) != len(people):
         log.info("[miniapp-parse] поиск %s: фильтры людей отсеяли %s из %s", search["id"], len(people)-len(matched), len(people))
     leads = _to_leads(matched)
@@ -348,12 +354,14 @@ async def _find_sources(user, search, items):
 
     params = _params(user)
     cfg = dict(search["filters"])
+    params.goal = cfg.get("goal", "")
+    params.profile_scope = str(user["tg_id"]) if params.goal else ""
     params.languages = cfg.get("language", "ru")
     profile = Profile.load(params.profile_path()) if os.path.isfile(params.profile_path()) else None
     if profile and not cfg.get("keywords") and profile.topic_terms:
         cfg["keywords"] = ", ".join(profile.topic_terms[:5])
     if search["kind"] == "groups":
-        defaults = group_defaults(user)
+        defaults = {"keywords": "", "city": ""} if params.goal else group_defaults(user)
         cfg["keywords"] = search["filters"].get("keywords") or defaults["keywords"]
         if not cfg.get("city") and not cfg.get("global_groups"):
             cfg["city"] = defaults["city"]

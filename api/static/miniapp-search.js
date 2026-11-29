@@ -108,7 +108,7 @@ const SearchFlow = (() => {
     const saved = load("filters:" + kind) || (previous?.kind === kind ? previous : {});
     if (kind === "people") {
       const hours = saved.freshness_hours ?? 168;
-      return {kind, freshness_hours:hours, days:hours ? Math.ceil(hours / 24) : 30, requests_only:saved.requests_only ?? true,
+      return {kind, freshness_hours:hours, days:hours ? Math.ceil(hours / 24) : 30, people_mode:saved.people_mode || (saved.requests_only ? "requests" : "mixed"), requests_only:!!saved.requests_only,
         language:saved.language || "ru", keywords:saved.keywords || "", min_chats:Number.isInteger(saved.min_chats) && saved.min_chats >= 0 && saved.min_chats <= 12 ? saved.min_chats : 0};
     }
     return {kind, keywords:saved.keywords || "", source_days:saved.source_days ?? (kind === "groups" ? 7 : 30),
@@ -119,7 +119,7 @@ const SearchFlow = (() => {
   function updateHomeCounts(force = false) {
     const channel = S.me.channel;
     if (channel?.status !== "ready") return;
-    const project = JSON.stringify([S.me.user.id, channel.kind, channel.handle]);
+    const project = JSON.stringify([S.me.user.id, channel.kind, channel.handle, S.me.search_flow.goal]);
     if (!force && (homeCountsKey === project || homeCountsPending === project)) return;
     if (homeCountsKey !== project) homeCounts = null;
     const request = api("search-feed");
@@ -186,7 +186,7 @@ const SearchFlow = (() => {
       const f = configFor(id);
       const summary = id === "people" ? [f.freshness_hours ? (f.freshness_hours === 24 ? "за 24 часа" : `за ${Math.ceil(f.freshness_hours/24)} дн.`) : "без ограничения"] :
         [f.source_days ? `активность за ${f.source_days} дн.` : "любая активность"];
-      if (id === "people" && f.requests_only) summary.unshift("прямые запросы");
+      if (id === "people") summary.unshift({mixed:"запросы и аудитория",requests:"прямые запросы",audience:"аудитория"}[f.people_mode]);
       if (f.min_chats) summary.push(`сообществ от ${fmt(f.min_chats)}`);
       if (f.city) summary.push(f.city);
       if (f.min_members) summary.push(`от ${fmt(f.min_members)}`);
@@ -270,6 +270,7 @@ const SearchFlow = (() => {
             description: channel ? draft.description.trim() : "",
           });
           S.me.channel = result.channel;
+          S.me.search_flow.goal = (await api("search-goal")).goal;
           remember("onboarding", true);
           if (S.tab === "search" && step === "project") {
             if (from === "settings") homeFilters();
@@ -326,8 +327,8 @@ const SearchFlow = (() => {
       return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
     }
     const audience = choices("freshness_hours", "Свежесть запроса", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Считаем по дате сообщения. «Любая» ищет в стандартном окне без дополнительного фильтра.") +
-      toggle("requests_only", "Только прямые запросы", "Оставляем сообщения, где человек явно ищет товар или услугу.") +
-      `<label class="search-field filter-block">Минимум целевых сообществ<input name="people-min_chats" class="field" type="number" inputmode="numeric" min="0" max="12" step="1" required value="${config.min_chats}"><small>0 — выключено. Считаем участие по доступным спискам. У каналов проверяем чаты обсуждений, а не подписчиков.</small></label>`;
+      choices("people_mode", "Кого искать", [["mixed","Запросы и аудитория"],["requests","Запросы"],["audience","Аудитория"]], config.people_mode) +
+      `<label class="search-field filter-block">Минимум целевых сообществ<input name="people-min_chats" class="field" type="number" inputmode="numeric" min="0" max="12" step="1" required value="${config.min_chats}"><small>Только для аудитории. Прямой запрос проходит без участия в сообществах, но всегда проверяется по смыслу. 0 — выключено. У каналов проверяем чаты обсуждений, а не подписчиков.</small></label>`;
     const keywords = `<label class="search-field filter-block">Ключевые слова<input name="${mode}-keywords" class="field" maxlength="160" placeholder="Например: маникюр, нейл-дизайн" value="${esc(config.keywords || "")}"><small>Фразы через запятую. Пусто — используем вашу нишу.</small></label>`;
     const city = `<label class="search-field filter-block">Город<input name="${mode}-city" class="field" maxlength="80" placeholder="Например: Москва" value="${esc(config.city || "")}"><small>Пусто — искать без ограничения по городу.</small></label>`;
     const minimum = `<label class="search-field filter-block">${groups ? "Минимум участников" : "Минимум подписчиков"}<input name="${mode}-min_members" class="field" type="number" inputmode="numeric" min="0" max="500000" value="${config.min_members ?? 0}"><small>0 — без ограничения.</small></label>`;
@@ -353,22 +354,35 @@ const SearchFlow = (() => {
       <span><small>${project?.kind === "channel" ? "Ваш канал" : "Ваша ниша"}</small><b>${esc(name)}</b></span>
       <small>${project?.handle ? "Изменить" : "Указать"}</small></button>` : "";
     const body = configs.map(config => filterSection(config.kind, config)).join("");
-    display(fromHome ? "Настройки поиска" : `Фильтры · ${feedLabels[selection]}`, projectRow + (kinds.length ?
-      `<form id="searchFilters" class="search-stack filter-form">${body}<button type="submit" class="btn primary filter-save">Сохранить фильтры</button></form>` : ""));
+    const goal = `<label class="search-field card filter-section">Цель поиска<textarea name="search-goal" maxlength="600" placeholder="Например: найти работодателей, которым нужен iOS-разработчик">${esc(S.me.search_flow.goal || "")}</textarea><small>Кого и зачем ищем — отдельно от ниши. Изменение цели открывает отдельную выдачу. Пусто — прежний поиск по нише.</small></label>`;
+    display(fromHome ? "Настройки поиска" : `Фильтры · ${feedLabels[selection]}`, projectRow +
+      `<form id="searchFilters" class="search-stack filter-form">${goal}${body}<p class="err" id="searchGoalError" role="alert"></p><button type="submit" class="btn primary filter-save">Сохранить настройки</button></form>`);
     if (fromHome) $("searchSettingsProject").onclick = () => openProject("settings");
-    if (!kinds.length) return;
     const form = $("searchFilters");
     const saveWeights = bindWeights(form);
     if (focusName) form.elements.namedItem(`${selection}-${focusName}`)?.focus?.();
-    form.onsubmit = event => {
+    form.onsubmit = async event => {
       event.preventDefault();
       if (!saveWeights()) return;
       const data = new FormData(form);
+      const goalValue = String(data.get("search-goal") || "").trim();
+      if (goalValue !== (S.me.search_flow.goal || "")) {
+        const submit = form.querySelector('[type="submit"]');
+        submit.disabled = true;
+        try {
+          S.me.search_flow.goal = (await api("search-goal", "POST", {goal:goalValue})).goal;
+          ++feedEpoch;
+          homeCountsRequest = null; homeCountsKey = null; homeCountsPending = null; homeCounts = null;
+        } catch (error) {
+          $("searchGoalError").textContent = error.message;
+          return;
+        } finally { submit.disabled = false; }
+      }
       for (const config of configs) {
         const mode = config.kind;
         const get = field => data.get(`${mode}-${field}`);
         const has = field => data.has(`${mode}-${field}`);
-        const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), requests_only:has("requests_only"), min_chats:Number(get("min_chats"))} :
+        const next = mode === "people" ? {...config, freshness_hours:Number(get("freshness_hours")), people_mode:get("people_mode") || "mixed", requests_only:get("people_mode") === "requests", min_chats:Number(get("min_chats"))} :
           {...config, keywords:String(get("keywords") || "").trim(), city:String(get("city") || "").trim(),
             source_days:Number(get("source_days")), min_members:Number(get("min_members") || 0), comments_only:has("comments_only")};
         if (mode === "groups") {
@@ -568,6 +582,13 @@ const SearchFlow = (() => {
       ${counts ? `<div class="person-counts">${counts}</div>` : ""}${communityEvidence(evidence)}</div>`;
   }
 
+  function feedbackFields(item, index) {
+    if (!item.result_key) return "";
+    return `<details class="filter-more"><summary>Оценить результат${item.feedback ? (item.feedback.suitable ? " · подходит" : " · не подходит") : ""}</summary>
+      <form data-feedback="${index}" class="search-stack"><label class="search-field">Причина<textarea name="reason" maxlength="400" placeholder="Что соответствует цели или мешает?">${esc(item.feedback?.reason || "")}</textarea></label>
+      <div class="seg"><button type="submit" name="suitable" value="yes">Подходит</button><button type="submit" name="suitable" value="no">Не подходит</button></div><small role="status"></small></form></details>`;
+  }
+
   async function collections() {
     step = "collections";
     const epoch = ++feedEpoch;
@@ -596,7 +617,7 @@ const SearchFlow = (() => {
           rows = [...rows].sort((a,b) => (ranks.get(b)?.score ?? -1) - (ranks.get(a)?.score ?? -1));
         }
         const groupStats = feed.group_stats;
-        const reasonLabels = {topic:"тема", excluded:"исключения", city:"город", size:"размер", activity:"давность", spam:"спам", access:"нет доступа"};
+        const reasonLabels = {topic:"тема", goal:"цель не подтверждена", excluded:"исключения", city:"город", size:"размер", activity:"давность", spam:"спам", access:"нет доступа"};
         const reasons = Object.entries(reasonLabels).filter(([k]) => groupStats?.misses?.[k]).map(([k,label]) => `${label} — ${fmt(groupStats.misses[k])}`).join(" · ");
         const ranking = isGroup ? `<details class="card filter-section group-rank" id="groupRank"><summary>Сортировка чатов</summary>
           <form id="groupRankForm">${weightFields()}<button class="btn primary" type="submit">Применить без нового поиска</button></form></details>
@@ -616,7 +637,7 @@ const SearchFlow = (() => {
               eligible.includes(idx) ? (selecting ? `<input type="checkbox" class="outreach-check" data-outreach-pick="${idx}" aria-label="Выбрать: ${esc(item.name)}" ${picked.has(idx) ? "checked" : ""}>` :
                 `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>`) :
               `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`;
-            return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence, idx, expanded.has(idx))}</article>`;
+            return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence, idx, expanded.has(idx))}${feedbackFields(item, idx)}</article>`;
           }
           const link = /^https:\/\/t\.me\/[a-z0-9_]+$/i.test(item.url || "") ? item.url : "";
           const rank = ranks.get(item);
@@ -629,7 +650,7 @@ const SearchFlow = (() => {
             <div class="grow"><b>${esc(item.name)}</b><small>${item.members == null ? "Размер неизвестен" : `${fmt(item.members)} ${feedKind === "channels" ? "подписчиков" : "участников"}`}
               ${link ? ` · <a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Открыть</a>` : ""}</small>${why}</div></article>`;
         }).join("");
-        paint(`${title ? `<p class="note search-feed-meta">${esc(title)}</p>` : ""}
+        paint(`${title ? `<p class="note search-feed-meta">${esc(title)}${S.me.search_flow.goal ? ` · Цель: ${esc(S.me.search_flow.goal)}` : ""}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
           ${ranking}${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
           ${selecting && feedKind === "people" ? `<div class="outreach-footer card" aria-label="Действия с выбранными людьми">
@@ -644,6 +665,21 @@ const SearchFlow = (() => {
             if (save()) { render(); $("groupRank").open = true; }
           };
         }
+        area.querySelectorAll("[data-feedback]").forEach(form => {
+          form.onsubmit = async event => {
+            event.preventDefault();
+            const item = rows[Number(form.dataset.feedback)];
+            const payload = {result_key:item.result_key, suitable:event.submitter?.value === "yes", reason:new FormData(form).get("reason") || ""};
+            const buttons = form.querySelectorAll("button");
+            buttons.forEach(b => b.disabled = true);
+            try {
+              item.feedback = await api(`searches/${item.search_id}/feedback`, "POST", payload);
+              form.querySelector('[role="status"]').textContent = "Оценка сохранена";
+              form.closest("details").querySelector("summary").textContent = `Оценить результат · ${item.feedback.suitable ? "подходит" : "не подходит"}`;
+            } catch (error) { form.querySelector('[role="status"]').textContent = error.message; }
+            finally { buttons.forEach(b => b.disabled = false); }
+          };
+        });
         area.querySelectorAll("[data-person-expand]").forEach(el => {
           const index = Number(el.dataset.personExpand);
           const quote = $("person-quote-" + index);
@@ -711,11 +747,11 @@ const SearchFlow = (() => {
       render();
       async function refreshLiveFeed() {
         if (!active()) return;
-        if (selecting || S.layer) { setTimeout(refreshLiveFeed, 2300); return; }
+        if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, 2300); return; }
         try {
           const next = await api("search-feed");
           if (!active()) return;
-          if (selecting || S.layer) { setTimeout(refreshLiveFeed, 2300); return; }
+          if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, 2300); return; }
           if (JSON.stringify(next) !== JSON.stringify(feed)) {
             const area = $("searchFlowScreen"), scroll = area.scrollTop;
             const keys = new Set([...expanded].map(i => feed.people[i]).filter(Boolean).map(x => `${x.search_id}:${x.id}`));

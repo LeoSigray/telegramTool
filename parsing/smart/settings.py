@@ -195,6 +195,8 @@ class Params:
     db_path: str = DB_PATH
     profiles_dir: str = PROFILES_DIR
     brief_is_text: bool = False       # приложение передаёт пользовательский текст, а не путь
+    goal: str = ""
+    profile_scope: str = ""
 
     def __post_init__(self) -> None:
         self.channel = normalize_channel(self.channel)
@@ -207,7 +209,14 @@ class Params:
         return b
 
     def profile_path(self) -> str:
-        return os.path.join(self.profiles_dir, f"{self.channel.lower()}.json")
+        import hashlib
+        identity = f"{self.profile_scope}|{self.topic}|{self.brief_text()}|{self.goal}"
+        suffix = "-" + hashlib.sha256(identity.encode()).hexdigest()[:24] if self.goal or self.profile_scope else ""
+        return os.path.join(self.profiles_dir, f"{self.channel.lower()}{suffix}.json")
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @property
+    def cache_identity(self) -> str:
+        return os.path.splitext(os.path.basename(self.profile_path()))[0] if self.goal else self.channel

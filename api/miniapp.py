@@ -190,6 +190,7 @@ def me(user: dict = Depends(current_user)) -> dict:
         **({"operator": True, "ops_unread": store.ops_unread_threads()} if _is_operator(user) else {}),
         "has_paid": store.has_paid(tg),
         **({"search_flow": {"balance": store.paid_messages(tg), "free": free_mode(),
+                            "goal": store.get_search_goal(tg),
                             "online": sum(last >= cutoff for last in tuple(_seen.values())),
                             "group_defaults": finder.group_defaults(user) if user.get("channel") else {}}}
            if search_flow() else {}),
@@ -335,6 +336,7 @@ class SearchIn(BaseModel):
     min_members: int = Field(default=100, ge=0, le=500_000)
     min_chats: int = Field(default=0, ge=0, le=12)
     requests_only: bool = False
+    people_mode: str | None = Field(default=None, pattern="^(mixed|requests|audience)$")
     freshness_hours: int = Field(default=0, ge=0, le=2160)
     source_days: int = Field(default=0, ge=0, le=90)
     city: str = Field(default="", max_length=80)
@@ -346,6 +348,16 @@ class SearchIn(BaseModel):
 
 class SearchBatchIn(BaseModel):
     searches: list[SearchIn] = Field(min_length=1, max_length=3)
+
+
+class SearchGoalIn(BaseModel):
+    goal: str = Field(default="", max_length=600)
+
+
+class SearchFeedbackIn(BaseModel):
+    result_key: str = Field(pattern="^[a-f0-9]{32}$")
+    suitable: bool
+    reason: str = Field(default="", max_length=400)
 
 
 def require_search_flow() -> None:
@@ -360,9 +372,36 @@ def _owned_search(tg_id: int, search_id: int) -> dict:
     return search
 
 
+@router.get("/api/search-goal", dependencies=[Depends(require_search_flow)])
+def search_goal(user: dict = Depends(current_user)) -> dict:
+    return {"goal": store.get_search_goal(user["tg_id"])}
+
+
+@router.post("/api/search-goal", dependencies=[Depends(require_search_flow)])
+def save_search_goal(body: SearchGoalIn, user: dict = Depends(current_user)) -> dict:
+    if not store.set_search_goal(user["tg_id"], body.goal):
+        raise HTTPException(409, "Укажите канал или нишу и завершите текущий поиск перед сменой цели")
+    return search_goal(user)
+
+
 @router.get("/api/searches", dependencies=[Depends(require_search_flow)])
 def searches(user: dict = Depends(current_user)) -> list[dict]:
     return store.list_searches(user["tg_id"])
+
+
+@router.post("/api/searches/{search_id}/feedback", dependencies=[Depends(require_search_flow)])
+def search_feedback(search_id: int, body: SearchFeedbackIn, user: dict = Depends(current_user)) -> dict:
+    if not store.save_search_feedback(user["tg_id"], search_id, body.result_key, body.suitable, body.reason):
+        raise HTTPException(404, "Результат не найден")
+    return {"suitable": body.suitable, "reason": body.reason.strip()}
+
+
+@router.get("/api/searches/{search_id}/quality", dependencies=[Depends(require_search_flow)])
+def search_quality(search_id: int, user: dict = Depends(current_user)) -> dict:
+    result = store.search_quality(user["tg_id"], search_id)
+    if result is None:
+        raise HTTPException(404, "Поиск не найден")
+    return result
 
 
 @router.post("/api/searches", dependencies=[Depends(require_search_flow)])

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const code = fs.readFileSync(path.join(__dirname, '../api/static/miniapp-search.js'), 'utf8');
 const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const flow = vm.runInNewContext(code.replace('return { renderHome,', 'return { personEvidence, renderHome,') + '\nSearchFlow', {
+const flow = vm.runInNewContext(code.replace('return { renderHome,', 'return { personEvidence, feedbackFields, renderHome,') + '\nSearchFlow', {
   esc, fmt: String, when: () => 'сегодня', fetch: () => {throw Error('Unexpected network');}
 });
 const rows = [
@@ -25,6 +25,10 @@ test('collapsed native details contain public links and truthful labels for requ
   }
 });
 test('single saved public source is visible immediately; legacy counters never create list', () => {
+  const feedback = flow.feedbackFields({result_key:'abc',feedback:{suitable:false,reason:'<не подходит>'}}, 0);
+  assert.match(feedback, /Подходит/);
+  assert.match(feedback, /Не подходит/);
+  assert.match(feedback, /&lt;не подходит>/);
   const html = flow.personEvidence({kind:'activity', communities:rows.slice(0,1), communities_unavailable:0}, 1, false);
   assert.doesNotMatch(html, /<details/);
   assert.match(html, /https:\/\/t.me\/public_chat/);

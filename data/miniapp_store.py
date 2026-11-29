@@ -32,6 +32,27 @@ def init_store() -> None:
     """Создаёт таблицы Mini App. Безопасно вызывать повторно."""
     with _conn() as c:
         c.executescript("""
+            CREATE TABLE IF NOT EXISTS mini_search_goals (
+                tg_id INTEGER NOT NULL,
+                project TEXT NOT NULL,
+                project_kind TEXT NOT NULL,
+                goal TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(tg_id, project, project_kind)
+            );
+            CREATE TABLE IF NOT EXISTS mini_search_feedback (
+                search_id INTEGER NOT NULL,
+                result_key TEXT NOT NULL,
+                suitable INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(search_id,result_key)
+            );
+            CREATE TABLE IF NOT EXISTS mini_search_events (
+                search_id INTEGER NOT NULL,
+                event TEXT NOT NULL,
+                at TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}'
+            );
             CREATE TABLE IF NOT EXISTS mini_users (
                 tg_id         INTEGER PRIMARY KEY,
                 username      TEXT,
@@ -427,6 +448,30 @@ def mark_lead(lead_id: int, status: str) -> None:
         c.execute("UPDATE mini_leads SET status=? WHERE id=?", (status, lead_id))
 
 
+def _search_goal(c, tg_id: int) -> str:
+    row = c.execute("SELECT g.goal FROM mini_search_goals g JOIN mini_users u ON g.tg_id=u.tg_id"
+                    " AND g.project=u.channel AND g.project_kind=COALESCE(u.channel_kind,'channel')"
+                    " WHERE u.tg_id=?", (tg_id,)).fetchone()
+    return row[0] if row else ""
+
+
+def get_search_goal(tg_id: int) -> str:
+    with _conn() as c:
+        return _search_goal(c, tg_id)
+
+
+def set_search_goal(tg_id: int, goal: str) -> bool:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM mini_searches WHERE tg_id=? AND status IN ('queued','running')", (tg_id,)).fetchone():
+            return False
+        return c.execute("INSERT INTO mini_search_goals(tg_id,project,project_kind,goal)"
+                         " SELECT tg_id,channel,COALESCE(channel_kind,'channel'),? FROM mini_users"
+                         " WHERE tg_id=? AND COALESCE(channel,'')!=''"
+                         " ON CONFLICT(tg_id,project,project_kind) DO UPDATE SET goal=excluded.goal",
+                         (goal.strip(), tg_id)).rowcount > 0
+
+
 def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -438,7 +483,7 @@ def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
                          " WHERE tg_id=? AND channel_status='ready'", (tg_id,)).fetchone()
         if not user or not user["channel"]:
             return None
-        filters = {**filters, "brief": user["channel_brief"] or ""}
+        filters = {**filters, "brief": user["channel_brief"] or "", "goal": _search_goal(c, tg_id)}
         return c.execute(
             "INSERT INTO mini_searches (tg_id,kind,project,project_kind,filters,created_at) VALUES (?,?,?,?,?,?)",
             (tg_id, kind, user["channel"], user["channel_kind"] or "channel",
@@ -459,7 +504,7 @@ def create_search_batch(tg_id: int, specs: list[tuple[str, dict]]) -> int | None
             return None
         batch = None
         for kind, filters in specs:
-            config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs)}
+            config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs), "goal": _search_goal(c, tg_id)}
             row = c.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,batch_id)"
                             " VALUES (?,?,?,?,?,?,?)", (tg_id,kind,user["channel"],user["channel_kind"] or "channel",
                                                        json.dumps(config,ensure_ascii=False),_now(),batch))
@@ -515,6 +560,7 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
     feed = {kind: [] for kind in ("people", "groups", "channels")}
     seen = {kind: set() for kind in feed}
     with _conn() as c:
+        goal = _search_goal(c, tg_id)
         states = {}
         if outreach:
             for lead in c.execute("SELECT lower(username) AS username,status FROM mini_leads WHERE tg_id=? AND status!='new' ORDER BY id", (tg_id,)):
@@ -528,12 +574,14 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
             feed["search_active"] = bool(c.execute(
                 "SELECT 1 FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
                 " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
-                " AND s.status IN ('queued','running') LIMIT 1", (tg_id,),
+                " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
+                " AND s.status IN ('queued','running') LIMIT 1", (tg_id, goal),
             ).fetchone())
         rows = c.execute(
             "SELECT s.id,s.kind,s.items,s.filters,s.status FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
             " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
-            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id,),
+            " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
+            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id, goal),
         )
         for row in rows:
             kind = row["kind"]
@@ -548,8 +596,13 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                     continue
                 seen[kind].add(identity)
                 if kind == "people":
-                    entry = {"search_id": row["id"], "id": idx,
+                    result_key = search_result_key(kind, item)
+                    feedback = c.execute("SELECT suitable,reason FROM mini_search_feedback WHERE search_id=? AND result_key=?",
+                                         (row["id"], result_key)).fetchone()
+                    entry = {"search_id": row["id"], "id": idx, "result_key": result_key,
                              "name": item.get("name") or "Пользователь Telegram"}
+                    if feedback:
+                        entry["feedback"] = {"suitable": bool(feedback["suitable"]), "reason": feedback["reason"]}
                     evidence = _card_evidence(item)
                     if evidence:
                         entry["evidence"] = evidence
@@ -560,6 +613,41 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                 else:
                     feed[kind].append({k: item[k] for k in ("name", "url", "members", "last_activity", "comments", "topic_score", "topic_phrase") if k in item})
     return feed
+
+
+def search_result_key(kind: str, item: dict) -> str:
+    import hashlib
+    identity = (item.get("user_id") or item.get("username", "").casefold()) if kind == "people" else item.get("url", "").casefold()
+    return hashlib.sha256(f"{kind}:{identity}".encode()).hexdigest()[:32]
+
+
+def save_search_feedback(tg_id: int, search_id: int, result_key: str, suitable: bool, reason: str) -> bool:
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT kind,items FROM mini_searches WHERE id=? AND tg_id=?", (search_id, tg_id)).fetchone()
+        if not row or not any(search_result_key(row["kind"], item) == result_key for item in json.loads(row["items"])):
+            return False
+        reason = reason.strip()[:400]
+        c.execute("INSERT INTO mini_search_feedback VALUES (?,?,?,?,?) ON CONFLICT(search_id,result_key)"
+                  " DO UPDATE SET suitable=excluded.suitable,reason=excluded.reason,updated_at=excluded.updated_at",
+                  (search_id, result_key, int(suitable), reason, _now()))
+        c.execute("INSERT INTO mini_search_events VALUES (?,'feedback',?,?)",
+                  (search_id, _now(), json.dumps({"result_key": result_key, "suitable": suitable, "reason": reason}, ensure_ascii=False)))
+        return True
+
+
+def search_quality(tg_id: int, search_id: int) -> dict | None:
+    with _conn() as c:
+        row = c.execute("SELECT filters,items FROM mini_searches WHERE id=? AND tg_id=?", (search_id, tg_id)).fetchone()
+        if not row:
+            return None
+        rated, suitable = c.execute("SELECT COUNT(*),COALESCE(SUM(suitable),0) FROM mini_search_feedback WHERE search_id=?", (search_id,)).fetchone()
+        stamps = dict(c.execute("SELECT event,MIN(at) FROM mini_search_events WHERE search_id=? AND event IN ('started','first_result') GROUP BY event", (search_id,)))
+        ttfl = None
+        if stamps.get("started") and stamps.get("first_result"):
+            ttfl = max(0, (datetime.fromisoformat(stamps['first_result']) - datetime.fromisoformat(stamps['started'])).total_seconds())
+        return {"rated": rated, "suitable": suitable, "returned": len(json.loads(row['items'])),
+                "ttfl_seconds": ttfl, "goal": json.loads(row['filters']).get('goal', '')}
 
 
 def claim_search(*, kinds: set[str] | None = None) -> dict | None:
@@ -573,12 +661,18 @@ def claim_search(*, kinds: set[str] | None = None) -> dict | None:
         if row is None:
             return None
         c.execute("UPDATE mini_searches SET status='running' WHERE id=?", (row["id"],))
+        c.execute("INSERT INTO mini_search_events(search_id,event,at) VALUES (?,'started',?)", (row["id"], _now()))
         return _search_record(row)
 
 
 def publish_search_people(search_id: int, items: list[dict]) -> None:
     # Вызывающий только дописывает людей: индекс карточки не меняется во время поиска.
     with _conn() as c:
+        if items:
+            c.execute("INSERT INTO mini_search_events(search_id,event,at) SELECT ?,'first_result',?"
+                      " WHERE EXISTS (SELECT 1 FROM mini_searches WHERE id=? AND status='running')"
+                      " AND NOT EXISTS (SELECT 1 FROM mini_search_events WHERE search_id=? AND event='first_result')",
+                      (search_id, _now(), search_id, search_id))
         c.execute("UPDATE mini_searches SET items=? WHERE id=? AND kind='people' AND status='running'",
                   (json.dumps(items, ensure_ascii=False), search_id))
 

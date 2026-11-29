@@ -111,6 +111,7 @@ class LLMJudge:
         return hashlib.sha1(f"{self._phash}|{norm}".encode("utf-8")).hexdigest()[:24]
 
     def _prompt(self, batch: list[tuple[int, str, str]]) -> str:
+        from .profile import goal_context
         p = self.profile
         anti = "; ".join(p.anti[:8]) or "—"
         lines = [
@@ -145,7 +146,11 @@ class LLMJudge:
             "Верни СТРОГО JSON-массив без markdown: по одному объекту на каждое сообщение,"
             ' с полями id, role, is_request, topic, specific, intent, dm, why.',
         ]
-        return "\n".join(lines)
+        return "\n".join(lines) + goal_context(p) + (
+            "\nОцени topic именно как соответствие явной цели. buyer — искомая роль, "
+            "seller — противоположная роль. Для аудитории допустим не запрос, но нужна "
+            "положительная смысловая связь с целью, одного общего слова недостаточно."
+            if getattr(p, "goal", "") else "")
 
     async def judge(self, items: list[tuple[object, str, str]]) -> dict:
         """items: (ключ, текст, контекст поста). Возвращает {ключ: Verdict}."""

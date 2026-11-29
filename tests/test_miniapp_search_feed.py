@@ -16,8 +16,8 @@ class SearchFeedTest(unittest.TestCase):
                 for owner, project, status, username, display in [(1,'тема','done','Target','Old'), (1,'тема','done','target','New'), (1,'другая','done','foreign','Wrong niche'), (2,'тема','done','other','Wrong owner'), (1,'тема','running','pending','Pending')]:
                     db.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,status,items) VALUES (?,'people',?,'topic','{}','now',?,?)", (owner, project, status, json.dumps([{'name':display,'username':username}])))
             result = store.search_feed(1)
-            self.assertEqual(result['people'], [{'search_id': 5, 'id': 0, 'name': 'Pending'},
-                                                {'search_id': 2, 'id': 0, 'name': 'New'}])
+            self.assertEqual(result['people'], [{'search_id': 5, 'id': 0, 'name': 'Pending', 'result_key':store.search_result_key('people', {'username':'pending'})},
+                                                {'search_id': 2, 'id': 0, 'name': 'New', 'result_key':store.search_result_key('people', {'username':'target'})}])
             self.assertEqual(result['groups'], [])
             self.assertEqual(result['channels'], [])
 
@@ -34,6 +34,7 @@ class SearchFeedTest(unittest.TestCase):
                 db.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,status,items) "
                            "VALUES (1,'people','тема','topic','{}','now','done',?)", (json.dumps([item]),))
             self.assertEqual(store.search_feed(1)['people'], [{'search_id': 1, 'id': 0, 'name': 'Имя',
+                             'result_key':store.search_result_key('people', item),
                              'evidence': {k:v for k,v in item['evidence'].items() if k != 'internal'}}])
 
 

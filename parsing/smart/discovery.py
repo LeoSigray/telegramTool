@@ -574,7 +574,7 @@ def _register_seeds(passed: list, state: DiscoveryState, store, params, depth: i
     for s, ent, p in passed:
         if p.y_est >= params.seed_min_y:
             state.add_seed(s, ent, p, p.y_est, depth)
-            store.save_seed(params.channel, s.chat_id, p.y_est, depth)
+            store.save_seed(params.cache_identity, s.chat_id, p.y_est, depth)
             n += 1
     return n
 
@@ -591,7 +591,7 @@ def _to_queue(passed: list, report: list, state: DiscoveryState, store, params, 
         report.append(s)
     for s in report + [s for s, _ in queue]:
         store.upsert_source(s)
-        store.save_decision(params.channel, s)
+        store.save_decision(params.cache_identity, s)
     log.info("источники", f"{label}: в очереди на чтение {len(queue)}"
                          + (": " + ", ".join(f"{s.label()} (~{s.y_est:.1f}/нед)" for s, _ in queue[:6])
                             + (" …" if len(queue) > 6 else "") if queue else "")
@@ -603,7 +603,7 @@ def load_saved_seeds(store, state: DiscoveryState, params, log) -> int:
     """Зёрна клиента из прошлых запусков: с них граф начинается сразу, без поиска."""
     from .probe import Probe
     n = 0
-    for src, score in store.load_seeds(params.channel):
+    for src, score in store.load_seeds(params.cache_identity):
         if src.chat_id in state.pool.exclude:
             continue
         cached = store.get_probe(src.chat_id, max_age_hours=24 * 30)

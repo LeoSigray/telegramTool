@@ -100,7 +100,7 @@ def filter_sources(sources: dict, messages: list, authors: dict, lex, params, st
             if not quiet:
                 src.status, src.reason = "rejected", reason
                 store.mark_junk(sid, reason)
-                store.save_decision(params.channel, src)
+                store.save_decision(params.cache_identity, src)
                 log.info("мусор", f"{src.label()}: {reason}")
     if not quiet:
         if junk_ids:

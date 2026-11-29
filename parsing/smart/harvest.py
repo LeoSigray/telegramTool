@@ -206,7 +206,7 @@ async def harvest(client, items, params, store, log, terms=None) -> dict:
             await asyncio.sleep(e.seconds + 1)
         except Exception as e:  # noqa: BLE001 — один плохой источник не роняет запуск
             src.status, src.reason = "error", f"ошибка чтения: {str(e)[:120]}"
-            store.save_decision(params.channel, src)
+            store.save_decision(params.cache_identity, src)
             log.warn("сбор", f"{src.label()}: {src.reason}")
         await asyncio.sleep(random.uniform(2.0, 4.0))
     return stats

@@ -37,6 +37,12 @@ from .store import Store
 from .textproc import Lexicon, lemmatizer
 
 
+def goal_qualified(verdict, params) -> bool:
+    # Явная цель не допускает выдачу непроверенных людей даже при исчерпании LLM.
+    return not params.goal or (verdict is not None and verdict.role == "buyer"
+                               and verdict.topic >= params.llm_min_topic)
+
+
 class ChannelProfileUnavailable(RuntimeError):
     """Текущий клиент Telegram не смог открыть канал для построения профиля."""
 
@@ -192,7 +198,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     log = RunLog(os.path.splitext(out_path)[0] + ".log", echo=echo)
     store = Store(params.db_path)
-    run_id = store.start_run(params.channel)
+    run_id = store.start_run(params.cache_identity)
     now = datetime.now(timezone.utc)
     lex = Lexicon()
     own_client = False
@@ -349,7 +355,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
         web_refills = 0
         if params.offline or params.finish:
             # прочитанные раньше: «взят» и «в очереди», но уже прочитанные (запуск прервали)
-            report = store.load_decisions(params.channel)
+            report = store.load_decisions(params.cache_identity)
             read = [s for s in report if s.status == "selected"
                     or (s.status == "queued" and s.harvested_at)]
             for s in read:
@@ -365,7 +371,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             state = await start_discovery(client, params, own_ids, log, geo_terms)
             state_ref["state"] = state
             if params.reset_seeds:
-                log.info("источники", f"зёрна клиента сброшены: удалено {store.clear_seeds(params.channel)}")
+                log.info("источники", f"зёрна клиента сброшены: удалено {store.clear_seeds(params.cache_identity)}")
             if params.graph and not params.reset_seeds:
                 load_saved_seeds(store, state, params, log)
                 if params.prioritize_saved_sources:
@@ -480,7 +486,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             await harvest(client, batch, params, store, log, terms)
             for src, _ in batch:
                 src.status, src.reason = "selected", "прочитан"
-                store.save_decision(params.channel, src)   # чтобы прерванный запуск можно было дособрать
+                store.save_decision(params.cache_identity, src)   # чтобы прерванный запуск можно было дособрать
             read.extend(src for src, _ in batch)
             return True
 
@@ -568,7 +574,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             log.step("Отсеяно похожих на продавцов (по рекламе, LLM, био)", len(sellers))
             scoring.describe_people(ranked, messages, prep.cands, sources)
             if params.min_confirmed_memberships:
-                qualified = [c for c in ranked if c.confirmed_memberships >= params.min_confirmed_memberships]
+                qualified = [c for c in ranked if c.kind == "hot" or c.confirmed_memberships >= params.min_confirmed_memberships]
                 log.info("отбор", f"минимум подтверждённых сообществ {params.min_confirmed_memberships}: "
                          f"прошли {len(qualified)} из {len(ranked)}")
                 ranked = qualified
@@ -628,12 +634,18 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             попал и проверку миновал. Отдаваемых единицы, поэтому проверить их поимённо дёшево.
             """
             if judge is None or not fresh:
+                if params.goal and fresh:
+                    log.info("отдача", f"цель не проверена: отсеяно {len(fresh)}")
+                    return []
                 return fresh
             # у судьи свой кеш: уже проверенных он не спросит у нейросети повторно
             extra = await judge.judge([(c.msg.key, c.msg.text, c.post_text) for c in fresh])
             kept = []
             for c in fresh:
                 v = extra.get(c.msg.key)
+                if not goal_qualified(v, params):
+                    log.info("отдача", "отсеян кандидат: цель не подтверждена смысловой проверкой")
+                    continue
                 if v is not None and getattr(v, "role", "") == "seller":
                     who = getattr(getattr(c, "author", None), "username", None) or c.msg.sender_id
                     log.info("отдача", f"не отдаём @{who}: продавец той же услуги (LLM), "
@@ -651,7 +663,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             sent_ids.update(c.msg.sender_id for c in fresh)
             if params.radar_continuous:
                 for sid in {c.msg.source_id for c in fresh}:
-                    store.save_seed(params.channel, sid, 1.0, 0)
+                    store.save_seed(params.cache_identity, sid, 1.0, 0)
                     store.mark_productive(sid)
             log.info("отдача", f"найден(о) {len(fresh)}: отдаём сразу, всего отдано {len(sent_ids)} "
                                f"из {params.people}")
@@ -698,7 +710,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                              "Расширьте окно (--days), уточните бриф или увеличьте "
                              "--max-rounds")
         for src in report:
-            store.save_decision(params.channel, src)
+            store.save_decision(params.cache_identity, src)
 
         result, reserve, no_u = final["result"], final["reserve"], final["no_u"]
         if on_found is not None:
@@ -707,7 +719,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             from collections import Counter
             per_src = Counter(c.msg.source_id for c in result)
             for sid, n in per_src.items():
-                store.save_seed(params.channel, sid, float(n), 0)   # «дал людей» — лучшее зерно
+                store.save_seed(params.cache_identity, sid, float(n), 0)   # «дал людей» — лучшее зерно
                 store.mark_productive(sid)                          # и кандидат в общий каталог
             if per_src:
                 log.info("источники", f"зёрна для следующих запусков: {len(per_src)} чатов, давших людей")
