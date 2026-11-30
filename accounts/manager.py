@@ -5,7 +5,7 @@ import sqlite3
 from telethon import TelegramClient
 
 from config import CONFIG, SESSIONS_DIR
-from proxy_manager import get_telethon_proxy
+from proxy_manager import client_kwargs_or_die as client_kwargs_for
 
 
 def fix_session_version(session_path: str) -> bool:
@@ -72,8 +72,17 @@ def migrate_all_sessions():
 
 
 def get_session_files():
-    """Возвращает список .session файлов из папки sessions/."""
+    """
+    Возвращает список .session файлов из папки sessions/.
+    Перед этим выгружает свежие сессии из БД (data/database.db) на диск,
+    чтобы новые аккаунты, добавленные с другой машины, стали доступны.
+    """
     os.makedirs(SESSIONS_DIR, exist_ok=True)
+    try:
+        from data.db import load_sessions_to_disk
+        load_sessions_to_disk(SESSIONS_DIR)
+    except Exception as e:
+        print(f"[db] Предупреждение: не удалось загрузить сессии из БД: {e}")
     pattern = os.path.join(SESSIONS_DIR, "*.session")
     return sorted(glob.glob(pattern))
 
@@ -98,13 +107,22 @@ def create_client(session_path):
     session_path — полный путь к .session файлу.
     """
     session_name = os.path.splitext(session_path)[0]  # без .session
-    proxy = get_telethon_proxy()
+    account = os.path.basename(session_name)
+
+    # Отпечаток «человеческого устройства» — только если аккаунту его назначили
+    # (при покупке или при запуске прогрева). У остальных поведение прежнее.
+    try:
+        from warmup.devices import device_kwargs
+        device = device_kwargs(account)
+    except Exception:  # noqa: BLE001 — отпечаток не должен мешать подключению
+        device = {}
 
     client = TelegramClient(
         session_name,
         CONFIG["TELEGRAM_API_ID"],
         CONFIG["TELEGRAM_API_HASH"],
-        proxy=proxy,
+        **client_kwargs_for(account),
+        **device,
     )
     return client
 
