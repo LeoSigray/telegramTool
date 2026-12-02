@@ -329,8 +329,15 @@ textarea:focus{border-color:var(--blue)}
 .search-stack{display:grid;gap:14px;max-width:550px;margin:0 auto}
 .search-heading{display:flex;align-items:center;gap:8px;margin-bottom:16px}
 .search-heading .title{margin:0}
-.search-heading .search-export{margin-left:auto;width:auto;min-height:44px;padding:0 13px;font-size:14px;white-space:nowrap}
-.search-heading .search-export:disabled{opacity:.5}
+/* Компактная плашка не уменьшает зону нажатия. */
+.search-action{display:inline-flex;flex:none;align-items:center;justify-content:center;min-width:44px;min-height:44px;width:max-content;padding:0;border:0;background:transparent;color:var(--ink2);font:inherit;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
+.search-action>span{display:inline-flex;align-items:center;min-height:30px;padding:0 7px;border:1px solid var(--line);border-radius:8px;background:var(--muted-bg)}
+.search-action:focus-visible{outline:none}
+.search-action:focus-visible>span{outline:2px solid var(--blue);outline-offset:2px}
+.search-action:active:not(:disabled)>span{background:var(--line);color:var(--ink)}
+@media (hover:hover){.search-action:hover:not(:disabled)>span{background:var(--line);color:var(--ink)}}
+.search-action:disabled{opacity:.5;cursor:default}
+.search-heading .search-export{margin-inline-start:auto}
 .search-result-types{display:flex;gap:6px}
 .search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
 .search-feed-meta{margin:0}
@@ -349,7 +356,6 @@ textarea:focus{border-color:var(--blue)}
 .outreach-footer .btn{width:auto;min-height:44px;padding:0 14px;font-size:14px}
 .outreach-footer .btn:disabled{background:var(--line);color:var(--ink2);box-shadow:none;opacity:1}
 body:has(#sheet.on) .outreach-footer{visibility:hidden}
-.search-feed-person{width:auto;padding:0 12px;font-size:14px;min-height:44px}
 .search-radar-panel{display:grid;gap:18px;justify-items:center;padding:8px 0 20px}
 .search-radar{display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;
   width:min(68vw,244px);aspect-ratio:1;border:1px solid var(--card-b);border-radius:50%;background:var(--blue-soft);color:var(--blue-ink)}
@@ -402,9 +408,9 @@ body:has(#sheet.on) .outreach-footer{visibility:hidden}
 .search-field input,.search-field select{min-height:48px;font-weight:400}
 .search-field textarea{min-height:116px}
 /* Одна колонка для всех секций, без центрирования вложенных карточек по содержимому. */
-#searchFlowScreen:has(#searchFilters,#searchSettingsProject)> .search-stack{grid-template-columns:minmax(0,1fr)}
-#searchFlowScreen:has(#searchFilters,#searchSettingsProject) .search-heading{margin-bottom:2px}
-#searchFlowScreen:has(#searchFilters,#searchSettingsProject) .search-heading .title{font-size:clamp(22px,6.5vw,28px);line-height:1.15}
+#searchFlowScreen:has(#searchFilters)> .search-stack{grid-template-columns:minmax(0,1fr)}
+#searchFlowScreen:has(#searchFilters) .search-heading{margin-bottom:2px}
+#searchFlowScreen:has(#searchFilters) .search-heading .title{font-size:clamp(22px,6.5vw,28px);line-height:1.15}
 .filter-form{width:100%;min-width:0;gap:12px;grid-template-columns:minmax(0,1fr)}
 .filter-section{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;padding:0 14px}
 .filter-section h2{margin:0;padding:13px 0 10px;font-size:17px;line-height:1.25}
@@ -430,14 +436,11 @@ fieldset.filter-block{border:0;padding-inline:0}
 .search-check-note{margin:0;font-size:13px;line-height:1.4}
 .filter-more summary small{padding-top:5px;font-weight:400;overflow-wrap:anywhere}
 fieldset.filter-block{min-inline-size:0}
-.group-rank .search-field{display:grid}
 .group-why summary{min-height:44px}
 .search-card .grow{min-width:0}
 [data-feedback] button{min-height:44px}
 .person-expand{min-height:44px}
-.group-rank summary,.group-why summary{cursor:pointer;padding:12px 0;color:var(--blue-ink)}
-.group-rank form{padding-bottom:12px}
-.group-rank form>.btn{margin-top:8px}
+.group-why summary{cursor:pointer;padding:12px 0;color:var(--blue-ink)}
 .group-why summary{font-size:13px;padding-bottom:4px}
 .group-why small{font-size:13px}
 .filter-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:54px;cursor:pointer}
@@ -450,17 +453,12 @@ fieldset.filter-block{min-inline-size:0}
 .filter-more{padding:0}
 .filter-more summary{min-height:44px;padding:12px 0;cursor:pointer;font-size:14px;font-weight:600}
 .filter-more .filter-block{padding-top:0}
-#searchSettingsProject{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0;width:100%;padding:11px 14px;text-align:left;color:var(--ink);cursor:pointer}
-#searchSettingsProject>span{min-width:0}
-#searchSettingsProject b{display:block;overflow-wrap:anywhere}
-#searchSettingsProject>small{color:var(--blue-ink);flex:none}
 .filter-save{min-height:48px}
 .search-person{display:grid;gap:12px;min-width:0;padding:13px 14px}
 .search-person header{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}
 .search-person header .ava{width:36px;height:36px}
 .search-person header>b{overflow-wrap:anywhere;line-height:1.25}
 .search-person header>.note{margin:0;max-width:72px;text-align:right;font-size:12px}
-.search-person .search-feed-person{width:auto;min-height:44px;padding:0 10px;font-size:13px}
 .person-evidence{display:grid;gap:7px;justify-items:start;min-width:0}
 .person-tag{padding:4px 8px;border-radius:8px;background:var(--line);font-size:11px;font-weight:700;color:var(--ink2)}
 .person-tag.request{background:var(--blue-soft);color:var(--blue-ink)}
@@ -635,7 +633,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=simple-auto-1"></script>
+<script src="static/miniapp-search.js?v=search-setup-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

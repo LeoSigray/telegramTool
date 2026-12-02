@@ -10,7 +10,7 @@ function fixture(config, api) {
     if (!nodes.has(id)) nodes.set(id, {dataset: {}, setAttribute() {}, querySelector: () => null, querySelectorAll: () => []});
     return nodes.get(id);
   };
-  const S = {tab: 'home', me: {channel: {status: 'ready'}, user: {id: 1}, search_flow: {free: true}}};
+  const S = {tab: 'home', me: {channel: {status:'ready', kind:'topic',handle:'Разработка iOS'}, user: {id: 1}, search_flow: {free:true, goal:'Найти работодателей'}}};
   const ctx = {S, api: (path, ...args) => path === "search-feed" ? Promise.resolve({people:[],groups:[],channels:[]}) : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
     showTab(tab) { S.tab = tab; }, setTimeout(fn) { timers.push(fn); },
     localStorage: {getItem: () => JSON.stringify(config)}};
@@ -106,13 +106,24 @@ test('главная показывает онлайн, настройки от�
   assert.equal(fx.$('plaque').hidden, false);
   fx.$('searchSetupBtn').onclick();
   assert.match(fx.html(), /data-filter-section="people"[\s\S]*data-filter-section="groups"[\s\S]*data-filter-section="channels"/);
-  assert.match(fx.html(), /id="searchSettingsProject"/);
-  assert.ok(fx.html().indexOf('name="search-goal"') < fx.html().indexOf('id="searchSettingsProject"'));
+  assert.doesNotMatch(fx.html(), /id="searchSettingsProject"/);
+  assert.match(fx.html(), /<textarea name="search-niche"[^>]*required[^>]*>Разработка iOS/);
+  assert.ok(fx.html().indexOf('name="search-goal"') < fx.html().indexOf('name="search-niche"'));
+  assert.match(fx.html(), /name="people-people_mode"[\s\S]*<b>Запросы<\/b>[\s\S]*<b>Аудитория<\/b>[\s\S]*Давность прямых запросов/);
   assert.match(fx.html(), /Показываем результаты после проверки\. Обязательные условия не меняем\./);
-  assert.doesNotMatch(fx.html(), /name="search-goal"[^>]*required/);
+  assert.match(fx.html(), /name="search-goal"[^>]*required/);
   assert.doesNotMatch(fx.html(), /id="home-filter-/);
 });
 
+
+test('без сохранённой цели поиск не ставится в очередь', async () => {
+  const fx = fixture({kind:'people'}, () => assert.fail('не должен запускать поиск'));
+  fx.S.me.search_flow.goal = '';
+  fx.flow.renderHome();
+  assert.equal(fx.$('orb').disabled,true);
+  await fx.flow.start();
+  assert.match(fx.$('hint').textContent,/цель и описание ниши/);
+});
 
 test('любая свежесть не сужает окно чтения до одного дня', async () => {
   let sent;

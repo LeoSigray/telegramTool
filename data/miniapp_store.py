@@ -473,7 +473,33 @@ def set_search_goal(tg_id: int, goal: str) -> bool:
                          (goal.strip(), tg_id)).rowcount > 0
 
 
-def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
+def set_search_setup(tg_id: int, goal: str, niche: str) -> dict | None:
+    # Два поля сохраняем вместе: запуск не может прочитать половину новой настройки.
+    with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        user = c.execute("SELECT * FROM mini_users WHERE tg_id=?", (tg_id,)).fetchone()
+        if user is None or (user['channel'] and user['channel_status'] in (None, 'building')) or c.execute(
+                "SELECT 1 FROM mini_searches WHERE tg_id=? AND status IN ('queued','running')", (tg_id,)).fetchone():
+            return None
+        if user['channel'] and (user['channel_kind'] or 'channel') == 'channel':
+            project, kind = user['channel'], 'channel'
+            c.execute("UPDATE mini_users SET channel_brief=? WHERE tg_id=?", (niche, tg_id))
+        else:
+            project, kind = niche, 'topic'
+            c.execute("UPDATE mini_users SET channel=?, channel_kind='topic', channel_status='ready',"
+                      " channel_error=NULL, channel_brief='' WHERE tg_id=?", (project, tg_id))
+        c.execute("INSERT INTO mini_search_goals(tg_id,project,project_kind,goal) VALUES (?,?,?,?)"
+                  " ON CONFLICT(tg_id,project,project_kind) DO UPDATE SET goal=excluded.goal",
+                  (tg_id, project, kind, goal))
+        return dict(c.execute("SELECT * FROM mini_users WHERE tg_id=?", (tg_id,)).fetchone())
+
+
+def _has_search_setup(user: sqlite3.Row, goal: str) -> bool:
+    niche = user['channel'] if user['channel_kind'] == 'topic' else user['channel_brief']
+    return bool(goal.strip()) and len((niche or '').strip()) >= 3
+
+
+def create_search(tg_id: int, kind: str, filters: dict, *, require_setup: bool = False) -> int | None:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         active = c.execute("SELECT id FROM mini_searches WHERE tg_id=? AND status IN ('queued','running')",
@@ -484,7 +510,10 @@ def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
                          " WHERE tg_id=? AND channel_status='ready'", (tg_id,)).fetchone()
         if not user or not user["channel"]:
             return None
-        filters = {**filters, "brief": user["channel_brief"] or "", "goal": _search_goal(c, tg_id)}
+        goal = _search_goal(c, tg_id)
+        if require_setup and not _has_search_setup(user, goal):
+            return None
+        filters = {**filters, "brief": user["channel_brief"] or "", "goal": goal}
         return c.execute(
             "INSERT INTO mini_searches (tg_id,kind,project,project_kind,filters,created_at) VALUES (?,?,?,?,?,?)",
             (tg_id, kind, user["channel"], user["channel_kind"] or "channel",
@@ -492,7 +521,7 @@ def create_search(tg_id: int, kind: str, filters: dict) -> int | None:
         ).lastrowid
 
 
-def create_search_batch(tg_id: int, specs: list[tuple[str, dict]]) -> int | None:
+def create_search_batch(tg_id: int, specs: list[tuple[str, dict]], *, require_setup: bool = False) -> int | None:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         active = c.execute("SELECT COALESCE(batch_id,id) FROM mini_searches WHERE tg_id=?"
@@ -503,9 +532,12 @@ def create_search_batch(tg_id: int, specs: list[tuple[str, dict]]) -> int | None
                          " AND channel_status='ready'", (tg_id,)).fetchone()
         if not user or not user["channel"] or not specs:
             return None
+        goal = _search_goal(c, tg_id)
+        if require_setup and not _has_search_setup(user, goal):
+            return None
         batch = None
         for kind, filters in specs:
-            config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs), "goal": _search_goal(c, tg_id)}
+            config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs), "goal": goal}
             row = c.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,batch_id)"
                             " VALUES (?,?,?,?,?,?,?)", (tg_id,kind,user["channel"],user["channel_kind"] or "channel",
                                                        json.dumps(config,ensure_ascii=False),_now(),batch))

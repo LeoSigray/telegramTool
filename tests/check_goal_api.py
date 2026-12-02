@@ -8,7 +8,15 @@ from data import miniapp_store as store
 with tempfile.TemporaryDirectory() as tmp:
     with TestClient(make_app(Path(tmp) / 'api.db')) as client:
         base = '/miniapp/api/'
-        assert client.post(base+'search-goal', json={'goal':'Найти работодателей'}).status_code == 200
+        specs = {'searches':[{'kind':'people'}]}
+        assert client.post(base+'search-batches', json=specs).status_code == 409
+        assert client.post(base+'searches', json={'kind':'people'}).status_code == 409
+        setup = {'goal':'Найти работодателей','niche':'Разработка приложений iOS'}
+        for key in setup:
+            assert client.post(base+'search-setup', json={**setup,key:'   '}).status_code == 422
+        assert client.post(base+'search-setup', json=setup).json()['channel']['handle'] == setup['niche']
+        assert not store.list_searches(1)
+        assert client.post(base+'search-goal', json={'goal':'   '}).status_code == 422
         assert client.get(base+'search-goal').json()['goal'] == 'Найти работодателей'
         assert client.get(base+'search-goal', headers={'x-fixture-user':'2'}).json()['goal'] == ''
         assert client.post(base+'search-goal', json={'goal':'я'*601}).status_code == 422
@@ -17,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert store.get_search(1, batch)['filters']['goal'] == 'Найти работодателей'
         assert store.get_search(1, batch)['filters']['people_mode'] == 'mixed'
         assert client.post(base+'search-goal', json={'goal':'Заказчики'}).status_code == 409
+        assert client.post(base+'search-setup', json={'goal':'Заказчики','niche':'Мобильный маркетинг'}).status_code == 409
+        assert store.get_user(1)['channel'] == setup['niche']
+        assert store.get_search(1, batch)['project'] == setup['niche']
         assert client.post(base+f'search-batches/{batch}/cancel').status_code == 200
         sid = client.post('/fixture/seed').json()['id']
         row = client.get(base+'search-feed').json()['people'][0]
@@ -38,4 +49,13 @@ with tempfile.TemporaryDirectory() as tmp:
         with store._conn() as db:
             db.execute("UPDATE mini_searches SET status='failed',filters=json_set(filters,'$._policy.blocked',json('true')) WHERE id=?", (blocked,))
         assert client.get(base+f'search-batches/{blocked}').json()['items'][0]['reason'] == 'review_goal'
-        print('HTTP: цель, режимы, изоляция, валидация, владение, отзыв, TTFL — проверено; отправка отсутствует')
+        store.set_channel_building(2, 'ios_jobs','channel')
+        store.set_channel_ready(2, 'Сохранённый текст')
+        headers = {'x-fixture-user':'2'}
+        assert client.post(base+'search-goal', json={'goal':setup['goal']}, headers=headers).status_code == 200
+        assert client.post(base+'search-batches', json=specs, headers=headers).status_code == 409
+        connected = client.post(base+'search-setup', json=setup, headers=headers).json()['channel']
+        assert (connected['handle'],connected['description'],connected['text']) == ('ios_jobs',setup['niche'],'Сохранённый текст')
+        batch2 = client.post(base+'search-batches', json=specs, headers=headers).json()['id']
+        assert store.get_search(2, batch2)['filters']['brief'] == setup['niche']
+        print('HTTP: ниша, цель, режимы, изоляция, валидация, владение, отзыв, TTFL — проверено; отправка отсутствует')

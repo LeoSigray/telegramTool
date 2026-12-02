@@ -48,12 +48,7 @@ const SearchFlow = (() => {
     return (Array.isArray(saved?.kinds) ? saved.kinds : defaults).filter(kind => Object.hasOwn(modes, kind));
   }
 
-  const groupPresets = {topic:[75,25,0], fresh:[40,50,10], big:[40,20,40]};
   const groupKey = suffix => "groups:" + JSON.stringify([S.me.channel?.kind, S.me.channel?.handle, suffix]);
-  function groupWeights() {
-    const weights = load(groupKey("weights"));
-    return Array.isArray(weights) && weights.length === 3 && weights.every(v => Number.isFinite(v) && v >= 0 && v <= 100) && weights.some(Boolean) ? weights : groupPresets.topic;
-  }
   function sourceEvidence(item) {
     const date = item.last_activity ? new Date(item.last_activity) : null;
     const last = date && Number.isFinite(date.getTime()) ? date.toLocaleDateString("ru-RU") : "дата неизвестна";
@@ -62,46 +57,6 @@ const SearchFlow = (() => {
       <small>Последняя активность: ${esc(last)}</small>
       <small>${item.members == null ? "Размер неизвестен" : `Участников / подписчиков: ${fmt(item.members)}`}</small></details>`;
   }
-  function sortGroups(rows, mode, weights, now) {
-    const value = item => {
-      if (mode === "fresh") { const date = Date.parse(item.last_activity); return Number.isFinite(date) ? date : -Infinity; }
-      if (mode === "big") return Number.isFinite(item.members) ? item.members : -Infinity;
-      return groupRank(item, weights, now)?.score ?? -1;
-    };
-    return [...rows].sort((a,b) => value(b) - value(a));
-  }
-  function groupSort() {
-    const saved = load(groupKey("sort"));
-    return Object.hasOwn(groupPresets, saved) ? saved : "topic";
-  }
-  function weightFields() {
-    return `<label class="search-field filter-block">Сортировка<select class="field" data-group-preset>
-      ${Object.entries({topic:"По соответствию",fresh:"Сначала свежие",big:"Сначала крупные"}).map(([key, label]) => `<option value="${key}" ${key === groupSort() ? "selected" : ""}>${label}</option>`).join("")}</select><small>Меняет порядок, а не обязательные условия.</small></label>`;
-  }
-  function bindWeights(form) {
-    const preset = form.querySelector("[data-group-preset]");
-    let changed = false;
-    if (preset) preset.onchange = () => { changed = true; };
-    return () => {
-      if (form.reportValidity && !form.reportValidity()) return false;
-      // Сохранение других условий не должно стирать прежнюю ручную сортировку.
-      if (preset && changed && Object.hasOwn(groupPresets, preset.value)) {
-        remember(groupKey("sort"), preset.value);
-        remember(groupKey("weights"), groupPresets[preset.value]);
-      }
-      return true;
-    };
-  }
-  function groupRank(item, weights, now) {
-    if (!Number.isFinite(item.topic_score)) return null;
-    const date = item.last_activity ? Date.parse(item.last_activity) : NaN;
-    const age = Number.isFinite(date) ? Math.max(0,(now-date)/86400000) : null;
-    const size = item.members != null ? Math.min(1, Math.log1p(Math.max(0,item.members)) / Math.log(1001)) : 0;
-    const total = weights.reduce((a,b) => a+b,0);
-    const parts = [item.topic_score, age === null ? 0 : 2**(-age/7), size].map((v,i) => 100*v*weights[i]/total);
-    return {age, parts, score:parts.reduce((a,b) => a+b,0)};
-  }
-
   function configFor(kind) {
     const previous = settings || load("settings");
     if (kind === "groups") {
@@ -146,7 +101,7 @@ const SearchFlow = (() => {
       const label = document.getElementById("home-count-" + kind);
       if (label) label.textContent = homeCounts ? `${fmt(homeCounts[kind])} в базе` : "";
     }
-    if (!homeJob && !homeNotice) {
+    if (!homeJob && !homeNotice && hasSearchSetup()) {
       const kinds = selectedKinds();
       if (kinds.length && homeCounts) $("hint").textContent = `В базе: ${fmt(kinds.reduce((n, kind) => n + homeCounts[kind], 0))}`;
     }
@@ -156,6 +111,15 @@ const SearchFlow = (() => {
     filters(Object.keys(modes).filter(kind => selectedKinds().includes(kind)), null, true);
   }
 
+  function nicheText() {
+    const project = S.me.channel;
+    return project?.kind === "topic" ? project.handle || "" : project?.description || "";
+  }
+
+  function hasSearchSetup() {
+    return !!S.me.search_flow.goal?.trim() && nicheText().trim().length >= 3;
+  }
+
   function renderHome() {
     const channel = S.me.channel;
     const ready = channel?.status === "ready";
@@ -163,15 +127,17 @@ const SearchFlow = (() => {
     const orb = $("orb"), plaque = $("plaque");
     plaque.hidden = false;
     plaque.className = "plaque single search-status";
-    plaque.innerHTML = `<div class="txt"><i class="search-online" aria-hidden="true"></i>${fmt(S.me.search_flow.online)} онлайн</div>`;
+    const demo = S.me.search_flow.demo_online;
+    const simulated = Number.isInteger(demo);
+    plaque.innerHTML = `<div class="txt"><i class="search-online" aria-hidden="true"></i>${fmt(simulated ? demo : S.me.search_flow.online)} онлайн${simulated ? " · демо" : ""}</div>`;
     const kinds = selectedKinds();
-    orb.disabled = !ready || !kinds.length || submitting || !!homeJob;
+    orb.disabled = !ready || !hasSearchSetup() || !kinds.length || submitting || !!homeJob;
     S.orbMode = "";
     orb.innerHTML = `<span class="orb-halo"></span><span class="orb ${orb.disabled ? "gray" : ""}"><span class="in">${ICON.send}<span class="lbl">Начать поиск</span></span></span>`;
     orb.setAttribute("aria-label", "Начать поиск");
     $("hint").textContent = building ? "Изучаем ваш канал или нишу…" : ready ?
-      (kinds.length ? "Можно начать поиск" : "Выберите, что искать") :
-      (channel?.error || "Укажите канал или нишу, чтобы начать");
+      (!hasSearchSetup() ? "Заполните цель и описание ниши в настройках" : kinds.length ? "Можно начать поиск" : "Выберите, что искать") :
+      (channel?.error || "Заполните цель и описание ниши в настройках");
     const types = $("searchHomeTypes");
     types.hidden = !ready;
     types.innerHTML = ready ? Object.entries(feedLabels).map(([id, label]) => `<button type="button" id="home-kind-${id}"
@@ -233,12 +199,12 @@ const SearchFlow = (() => {
     if (S.me.channel || load("onboarding")) return;
     open("intro");
     display("Как это работает", `<div class="card" style="padding:18px">
-      <b>Укажите канал или нишу</b><p class="note">Мы изучим тему и поможем найти аудиторию.</p>
+      <b>Укажите цель и опишите нишу</b><p class="note">Так мы поймём, кого искать и что вы предлагаете.</p>
       <b>Запустите бесплатный поиск</b><p class="note">Результаты сохранятся в «Результатах».</p>
       <b>Напишите выбранному человеку</b><p class="note">${S.me.search_flow.free ?
         "Сообщения сейчас бесплатны." : "На первое сообщение расходуется одно оплаченное сообщение."}</p>
       </div>${button("introNext", "Продолжить")}${button("introSkip", "Пропустить", "soft")}`, false);
-    $("introNext").onclick = () => { remember("onboarding", true); openProject("home"); };
+    $("introNext").onclick = () => { remember("onboarding", true); homeFilters(); };
     $("introSkip").onclick = () => { remember("onboarding", true); showTab("home"); };
   }
 
@@ -349,7 +315,8 @@ const SearchFlow = (() => {
     function toggle(name, title, description) {
       return `<label class="filter-toggle"><span><b>${title}</b><small>${description}</small></span><input name="${mode}-${name}" type="checkbox" ${config[name] ? "checked" : ""}></label>`;
     }
-    const audience = choices("people_mode", "Кого искать", [["mixed","Запросы и аудитория"],["requests","Запросы"],["audience","Аудитория"]], config.people_mode) +
+    const audience = choices("people_mode", "Кого искать", [["mixed","Запросы и аудитория"],["requests","Запросы"],["audience","Аудитория"]], config.people_mode,
+      '<b>Запросы</b> — люди, которые прямо написали, что им нужно что-то подходящее под вашу цель. Например: «Ищу iOS-разработчика».<br><b>Аудитория</b> — люди, которые пишут в тематических сообществах или состоят в них, но не публиковали подходящего запроса.') +
       choices("freshness_hours", "Давность прямых запросов", [[24,"24 часа"],[72,"3 дня"],[168,"7 дней"],[0,"Любая"]], config.freshness_hours, "Для прямых запросов. На аудиторию без запроса не влияет.");
     const communities = `<label class="search-field filter-block">Минимум целевых сообществ<input name="people-min_chats" class="field" type="number" inputmode="numeric" min="0" max="12" step="1" required value="${config.min_chats}"><small>Для аудитории. Прямые запросы проверяем по смыслу независимо от числа сообществ. 0 — без ограничения.</small></label>`;
     const language = `<label class="search-field filter-block">Язык<select name="people-language" class="field">${Object.entries({ru:"Русский",en:"Английский","ru,en":"Русский и английский"}).map(([v,label]) => `<option value="${v}" ${config.language === v ? "selected" : ""}>${label}</option>`).join("")}</select></label>`;
@@ -361,7 +328,7 @@ const SearchFlow = (() => {
     const matching = groups ? `<label class="search-field filter-block">Правило совпадения<select name="groups-match_min" class="field">${[[100,"Все слова одной фразы"],[60,"Часть слов одной фразы"], ...([60,100].includes(config.match_min) ? [] : [[config.match_min,"Сохранённое правило"]])].map(([v,label]) => `<option value="${v}" ${v === config.match_min ? "selected" : ""}>${label}</option>`).join("")}</select><small>Слова могут идти в любом порядке. Это условие допуска, а не вероятность результата.</small></label>` : "";
     const exclusion = `<label class="search-field filter-block">Исключить фразы<input name="groups-exclude_keywords" class="field" maxlength="160" placeholder="Например: курсы, обучение" value="${esc(config.exclude_keywords || "")}"><small>Через запятую. Проверяем название, @имя и описание.</small></label>`;
     const advanced = `<details class="filter-more"><summary>Уточнить условия<small data-restriction-summary="${mode}">${esc(restrictionSummary(mode, config))}</small></summary>${keywords}${people ? communities + language : groups ? matching + exclusion : ""}</details>`;
-    const sourceFields = (groups ? city : "") + minimum + last + (groups ? weightFields() :
+    const sourceFields = (groups ? city : "") + minimum + last + (groups ? "" :
       toggle("comments_only", "Есть комментарии", "Ищем каналы с комментариями под недавними постами."));
     return `<section class="card filter-section" data-filter-section="${mode}">
       <h2>${feedLabels[mode]}</h2>${people ? audience : sourceFields}${advanced}</section>`;
@@ -372,18 +339,12 @@ const SearchFlow = (() => {
     const configs = kinds.map(configFor);
     filtersFromHome = fromHome;
     open("filters");
-    const project = S.me.channel;
-    const name = project?.handle ? (project.kind === "channel" ? "@" : "") + project.handle : "Не указана";
-    const projectRow = fromHome ? `<button id="searchSettingsProject" class="card search-home-setup" type="button">
-      <span><small>${project?.kind === "channel" ? "Ваш канал" : "Ваша ниша"}</small><b>${esc(name)}</b></span>
-      <small>${project?.handle ? "Изменить" : "Указать"}</small></button>` : "";
     const body = configs.map(config => filterSection(config.kind, config)).join("");
-    const goal = `<label class="search-field search-goal">Цель поиска<textarea name="search-goal" maxlength="600" placeholder="Например: найти работодателей, которым нужен iOS-разработчик">${esc(S.me.search_flow.goal || "")}</textarea><small>Кого и зачем хотите найти? Можно оставить пустым — тогда ищем по нише. У каждой цели своя выдача.</small></label>`;
+    const goal = `<label class="search-field search-goal">Цель поиска<textarea name="search-goal" maxlength="600" required rows="3" placeholder="Например: найти компании, которые ищут разработчика приложения">${esc(S.me.search_flow.goal || "")}</textarea><small>Кого хотите найти и зачем?</small></label>`;
+    const niche = `<label class="search-field search-goal">Описание ниши<textarea name="search-niche" maxlength="300" minlength="3" required rows="3" placeholder="Например: разрабатываю iOS-приложения для малого бизнеса">${esc(nicheText())}</textarea><small>Чем вы занимаетесь или что предлагаете?</small></label>`;
     display(fromHome ? "Настройки поиска" : `Фильтры · ${feedLabels[selection]}`,
-      `<form id="searchFilters" class="search-stack filter-form">${goal}${projectRow}<p class="note search-check-note">Показываем результаты после проверки. Обязательные условия не меняем.</p>${body}<p class="err" id="searchGoalError" role="alert"></p><button type="submit" class="btn primary filter-save">Сохранить настройки</button></form>`);
-    if (fromHome) $("searchSettingsProject").onclick = () => openProject("settings");
+      `<form id="searchFilters" class="search-stack filter-form">${goal}${niche}<p class="note search-check-note">Показываем результаты после проверки. Обязательные условия не меняем.</p>${body}<p class="err" id="searchGoalError" role="alert"></p><button type="submit" class="btn primary filter-save">Сохранить настройки</button></form>`);
     const form = $("searchFilters");
-    const saveWeights = bindWeights(form);
     // Скрытые условия остаются действующими: сводка обновляется сразу при правке.
     form.oninput = () => {
       const data = new FormData(form);
@@ -407,18 +368,30 @@ const SearchFlow = (() => {
     }
     form.onsubmit = async event => {
       event.preventDefault();
-      if (!saveWeights()) return;
+      if (form.reportValidity && !form.reportValidity()) return;
       const data = new FormData(form);
       const goalValue = String(data.get("search-goal") || "").trim();
-      if (goalValue !== (S.me.search_flow.goal || "")) {
+      const nicheValue = String(data.get("search-niche") || "").trim();
+      const errorBox = $("searchGoalError");
+      errorBox.textContent = "";
+      if (!goalValue || nicheValue.length < 3) {
+        errorBox.textContent = "Заполните цель поиска и описание ниши";
+        form.elements.namedItem(!goalValue ? "search-goal" : "search-niche")?.focus();
+        return;
+      }
+      if (goalValue !== (S.me.search_flow.goal || "") || nicheValue !== nicheText()) {
         const submit = form.querySelector('[type="submit"]');
+        if (submit.disabled) return;
         submit.disabled = true;
         try {
-          S.me.search_flow.goal = (await api("search-goal", "POST", {goal:goalValue})).goal;
+          const saved = await api("search-setup", "POST", {goal:goalValue, niche:nicheValue});
+          S.me.channel = saved.channel;
+          Object.assign(S.me.search_flow, {goal:saved.goal, group_defaults:saved.group_defaults});
+          homeNotice = "";
           ++feedEpoch;
           homeCountsRequest = null; homeCountsKey = null; homeCountsPending = null; homeCounts = null;
         } catch (error) {
-          $("searchGoalError").textContent = error.message;
+          errorBox.textContent = error.message;
           return;
         } finally { submit.disabled = false; }
       }
@@ -531,7 +504,7 @@ const SearchFlow = (() => {
 
   async function start() {
     const kinds = selectedKinds();
-    if (S.tab !== "home" || S.me.channel?.status !== "ready" || submitting || homeJob || !kinds.length) return;
+    if (S.tab !== "home" || S.me.channel?.status !== "ready" || !hasSearchSetup() || submitting || homeJob || !kinds.length) return;
     homeNotice = "";
     const job = homeJob = {phase:"starting", id:null, canceling:false, error:""};
     submitting = true;
@@ -640,8 +613,8 @@ const SearchFlow = (() => {
     const epoch = ++feedEpoch;
     const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch;
     function paint(body, rows = []) {
-      display("Результаты", body, false, `<button type="button" class="btn soft search-export" id="searchExport"
-        ${rows.length ? "" : "disabled"}>Экспорт</button>`);
+      display("Результаты", body, false, `<button type="button" class="search-action search-export" id="searchExport"
+        ${rows.length ? "" : "disabled"}><span>Экспорт</span></button>`);
       const kind = feedKind;
       $("searchExport").onclick = () => exportResults(kind, rows).catch(() => toast("Не удалось экспортировать результаты"));
     }
@@ -655,14 +628,11 @@ const SearchFlow = (() => {
       const limit = 10;
       function render() {
         const isGroup = feedKind === "groups";
-        let rows = feed[feedKind] || [];
-        if (isGroup) rows = sortGroups(rows, groupSort(), groupWeights(), Date.now());
+        const rows = feed[feedKind] || [];
         const groupStats = feed.group_stats;
         const reasonLabels = {topic:"тема", goal:"цель не подтверждена", excluded:"исключения", city:"город", size:"размер", activity:"давность", spam:"спам", access:"нет доступа"};
         const reasons = Object.entries(reasonLabels).filter(([k]) => groupStats?.misses?.[k]).map(([k,label]) => `${label} — ${fmt(groupStats.misses[k])}`).join(" · ");
-        const ranking = isGroup ? `<details class="card filter-section group-rank" id="groupRank"><summary>Сортировка чатов</summary>
-          <form id="groupRankForm">${weightFields()}<button class="btn primary" type="submit">Применить без нового поиска</button></form></details>
-          ${groupStats?.failed ? '<p class="note">Последний поиск чатов не удалось выполнить.</p>' : groupStats ? `<p class="note">Последний поиск: кандидатов на проверку — ${fmt(groupStats.checked)}${reasons ? ` · Отсев: ${reasons}` : ""}${groupStats.search_errors ? ` · Ошибок запросов: ${fmt(groupStats.search_errors)}` : ""}</p>` : ""}` : "";
+        const statsNote = isGroup ? `${groupStats?.failed ? '<p class="note">Последний поиск чатов не удалось выполнить.</p>' : groupStats ? `<p class="note">Последний поиск: кандидатов на проверку — ${fmt(groupStats.checked)}${reasons ? ` · Отсев: ${reasons}` : ""}${groupStats.search_errors ? ` · Ошибок запросов: ${fmt(groupStats.search_errors)}` : ""}</p>` : ""}` : "";
         const channel = S.me.channel;
         const title = channel?.kind === "channel" ? "@" + channel.handle : channel?.handle;
         const tabs = Object.entries(feedLabels).map(([kind, label]) => `
@@ -674,9 +644,9 @@ const SearchFlow = (() => {
             '<button class="people-action" id="outreachSelect" type="button">Выбрать</button>'}</div>` : "";
         const cards = rows.map((item, idx) => {
           if (feedKind === "people") {
-            const action = item.conversation_id ? `<button type="button" class="btn soft search-feed-person" data-outreach-chat="${idx}">Диалог</button>` :
+            const action = item.conversation_id ? `<button type="button" class="search-action" data-outreach-chat="${idx}"><span>Диалог</span></button>` :
               eligible.includes(idx) ? (selecting ? `<input type="checkbox" class="outreach-check" data-outreach-pick="${idx}" aria-label="Выбрать: ${esc(item.name)}" ${picked.has(idx) ? "checked" : ""}>` :
-                `<button type="button" class="btn soft search-feed-person" data-feed-recipient="${idx}">Написать</button>`) :
+                `<button type="button" class="search-action" data-feed-recipient="${idx}"><span>Написать</span></button>`) :
               `<span class="note">${item.outreach === "reserved" ? "В очереди" : item.outreach === "sent" ? "Отправлено" : "Не отправлено"}</span>`;
             return `<article class="card search-person"><header><span class="ava" aria-hidden="true">${esc(initials(item.name))}</span><b>${esc(item.name)}</b>${action}</header>${personEvidence(item.evidence, idx, expanded.has(idx))}${feedbackFields(item, idx)}</article>`;
           }
@@ -688,19 +658,12 @@ const SearchFlow = (() => {
         }).join("");
         paint(`${title ? `<p class="note search-feed-meta">${esc(title)}${S.me.search_flow.goal ? ` · Цель: ${esc(S.me.search_flow.goal)}` : ""}</p>` : ""}
           <div class="seg search-result-types" role="group" aria-label="Тип результатов">${tabs}</div>
-          ${ranking}${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
+          ${statsNote}${controls}${cards || `<div class="card empty"><b>Пока ничего не найдено</b>Результаты этого типа появятся после поиска.</div>`}
           ${selecting && feedKind === "people" ? `<div class="outreach-footer card" aria-label="Действия с выбранными людьми">
             <button class="people-action" id="outreachCancelSelection" type="button">Отмена</button>
             <span id="outreachPickedCount" aria-live="polite"></span>
             <button class="btn primary" id="outreachCompose" type="button">Написать</button></div>` : ""}`, rows);
         const area = $("searchFlowScreen");
-        if (isGroup) {
-          const form = $("groupRankForm"), save = bindWeights(form);
-          form.onsubmit = event => {
-            event.preventDefault();
-            if (save()) { render(); $("groupRank").open = true; }
-          };
-        }
         area.querySelectorAll("[data-feedback]").forEach(form => {
           form.onsubmit = async event => {
             event.preventDefault();
@@ -836,7 +799,7 @@ const SearchFlow = (() => {
         const people = result.kind === "people";
         const cards = result.items.map(item => `<article class="card search-card"><span class="ava">${esc(initials(item.name))}</span>
           <div class="grow"><b>${esc(item.name)}</b>${people ? "" : `<small>${fmt(item.members)} участников · <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Открыть</a></small>`}</div>
-          ${people ? `<button type="button" class="btn soft" style="width:auto;padding:0 12px;font-size:15px" data-recipient="${item.id}">Написать</button>` : ""}
+          ${people ? `<button type="button" class="search-action" data-recipient="${item.id}"><span>Написать</span></button>` : ""}
         </article>`).join("");
         display(modes[result.kind].result, `<p class="note">${esc(result.project_kind === "channel" ? "@" + result.project : result.project)}</p>
           ${result.status === "failed" ? '<div class="card empty"><b>Поиск не удался</b>Попробуйте запустить его снова.</div>' :

@@ -33,7 +33,7 @@ def make_app(db_path):
     with store._conn() as db:
         db.execute("INSERT OR IGNORE INTO mini_users(tg_id,channel,channel_kind,channel_status,created_at) VALUES (1,'iOS','topic','ready','2026-01-01'),(2,'iOS','topic','ready','2026-01-01')")
     app = FastAPI()
-    allowed = {'/miniapp/api/search-goal', '/miniapp/api/search-feed', '/miniapp/api/search-batches',
+    allowed = {'/miniapp/api/search-goal', '/miniapp/api/search-setup', '/miniapp/api/searches', '/miniapp/api/search-feed', '/miniapp/api/search-batches',
                '/miniapp/api/search-batches/{batch}', '/miniapp/api/search-batches/{batch}/cancel',
                '/miniapp/api/searches/{search_id}/feedback', '/miniapp/api/searches/{search_id}/quality'}
     from fastapi import APIRouter

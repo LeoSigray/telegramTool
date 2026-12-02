@@ -170,10 +170,23 @@ def _channel_view(user: dict | None) -> dict | None:
             "text": user.get("offer_text") or "", "error": user.get("channel_error")}
 
 
+def _demo_online(timestamp: float) -> int:
+    # Общая кривая по Москве: не зависит от устройства, пользователя и реальных сессий.
+    msk = datetime.fromtimestamp(timestamp, timezone(timedelta(hours=3)))
+    minute = msk.hour * 60 + msk.minute
+    points = ((0, 124), (5*60, 100), (9*60, 147), (12*60, 181),
+              (15*60, 200), (18*60, 188), (21*60, 154), (24*60, 124))
+    for (start, low), (end, high) in zip(points, points[1:]):
+        if start <= minute < end:
+            return round(low + (high - low) * (minute - start) / (end - start))
+    return points[-1][1]
+
+
 @router.get("/api/me")
 def me(user: dict = Depends(current_user)) -> dict:
     tg = user["tg_id"]
-    cutoff = time.time() - APP_OPEN_GRACE_SEC
+    now = time.time()
+    cutoff = now - APP_OPEN_GRACE_SEC
     return {
         "user": {"id": tg, "first_name": user["first_name"], "username": user["username"]},
         "balance": user["balance"],
@@ -192,6 +205,7 @@ def me(user: dict = Depends(current_user)) -> dict:
         **({"search_flow": {"balance": store.paid_messages(tg), "free": free_mode(),
                             "goal": store.get_search_goal(tg),
                             "online": sum(last >= cutoff for last in tuple(_seen.values())),
+                            "demo_online": _demo_online(now),
                             "group_defaults": finder.group_defaults(user) if user.get("channel") else {}}}
            if search_flow() else {}),
     }
@@ -354,6 +368,11 @@ class SearchGoalIn(BaseModel):
     goal: str = Field(default="", max_length=600)
 
 
+class SearchSetupIn(BaseModel):
+    goal: str = Field(max_length=600)
+    niche: str = Field(max_length=300)
+
+
 class SearchFeedbackIn(BaseModel):
     result_key: str = Field(pattern="^[a-f0-9]{32}$")
     suitable: bool
@@ -379,9 +398,22 @@ def search_goal(user: dict = Depends(current_user)) -> dict:
 
 @router.post("/api/search-goal", dependencies=[Depends(require_search_flow)])
 def save_search_goal(body: SearchGoalIn, user: dict = Depends(current_user)) -> dict:
+    if not body.goal.strip():
+        raise HTTPException(422, "Укажите цель поиска")
     if not store.set_search_goal(user["tg_id"], body.goal):
         raise HTTPException(409, "Укажите канал или нишу и завершите текущий поиск перед сменой цели")
     return search_goal(user)
+
+
+@router.post("/api/search-setup", dependencies=[Depends(require_search_flow)])
+def save_search_setup(body: SearchSetupIn, user: dict = Depends(current_user)) -> dict:
+    goal, niche = body.goal.strip(), " ".join(body.niche.split())
+    if not goal or len(niche) < channel.MIN_TOPIC_LEN:
+        raise HTTPException(422, "Заполните цель поиска и описание ниши")
+    saved = store.set_search_setup(user["tg_id"], goal, niche)
+    if saved is None:
+        raise HTTPException(409, "Дождитесь окончания поиска или подключения канала")
+    return {"goal": goal, "channel": _channel_view(saved), "group_defaults": finder.group_defaults(saved)}
 
 
 @router.get("/api/searches", dependencies=[Depends(require_search_flow)])
@@ -406,9 +438,9 @@ def search_quality(search_id: int, user: dict = Depends(current_user)) -> dict:
 
 @router.post("/api/searches", dependencies=[Depends(require_search_flow)])
 def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
-    search_id = store.create_search(user["tg_id"], body.kind, body.model_dump(exclude={"kind"}))
+    search_id = store.create_search(user["tg_id"], body.kind, body.model_dump(exclude={"kind"}), require_setup=True)
     if search_id is None:
-        raise HTTPException(status_code=409, detail="Сначала укажите канал или нишу")
+        raise HTTPException(status_code=409, detail="Проверьте цель, описание ниши и готовность канала")
     return {"id": search_id}
 
 
@@ -416,9 +448,10 @@ def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
 def create_search_batch(body: SearchBatchIn, user: dict = Depends(current_user)) -> dict:
     if len({item.kind for item in body.searches}) != len(body.searches):
         raise HTTPException(422, "Типы поиска не должны повторяться")
-    batch = store.create_search_batch(user["tg_id"], [(item.kind, item.model_dump(exclude={"kind"})) for item in body.searches])
+    specs = [(item.kind, item.model_dump(exclude={"kind"})) for item in body.searches]
+    batch = store.create_search_batch(user["tg_id"], specs, require_setup=True)
     if batch is None:
-        raise HTTPException(409, "Сначала укажите канал или нишу")
+        raise HTTPException(status_code=409, detail="Проверьте цель, описание ниши и готовность канала")
     return {"id": batch}
 
 
