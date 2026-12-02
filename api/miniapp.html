@@ -633,7 +633,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=search-setup-1"></script>
+<script src="static/miniapp-search.js?v=search-setup-outreach-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -1342,12 +1342,20 @@ function renderChannel() {
 }
 
 /* ── Пополнение ──────────────────────────────────────────────────── */
-async function openTopup() {
+async function openTopup({minimum = 0, resume, active} = {}) {
   if (S.me?.search_flow?.free) return;
+  let catalog;
   try {
-    S.packs = await api("packs");
-  } catch (e) { toast(e.message); return; }
-  S.topup = {pack: (S.packs.packs[1] || S.packs.packs[0]).id, method: "stars"};
+    catalog = await api("packs");
+  } catch (e) { if (!active || active()) toast(e.message); return; }
+  if (active && !active()) return;
+  const available = catalog.packs;
+  const pack = resume
+    ? [...available].filter(p => p.messages >= minimum).sort((a,b) => a.stars - b.stars)[0] || available[0]
+    : available[1] || available[0];
+  if (!pack) { toast("Пакеты пока недоступны"); return; }
+  S.packs = catalog;
+  S.topup = {pack: pack.id, method: "stars", resume};
   openSheet("topup");
   renderTopup();
 }
@@ -1357,7 +1365,7 @@ function renderTopup() {
   const body = $("sheetBody");
   const scroll = body.scrollTop;
   const methods = [
-    {id: "rub", title: "Оплата в рублях", available: P.rub_available ?? DEMO, hint: "СБП, карта, SberPay и T-Pay"},
+    ...(S.me.search_flow ? [] : [{id: "rub", title: "Оплата в рублях", available: P.rub_available ?? DEMO, hint: "СБП, карта, SberPay и T-Pay"}]),
     ...P.methods,
   ];
   body.innerHTML = `<h2 style="margin-top:12px">${t("Пополнить")}</h2>
@@ -1367,7 +1375,12 @@ function renderTopup() {
     <div class="label">${t("Способ оплаты")}</div>
     <div class="card payment-options" style="padding:0 16px">${methods.map((m) => `<button type="button" class="method ${m.available ? "" : "off"}" data-method="${esc(m.id)}" data-available="${m.available ? 1 : 0}" aria-pressed="${m.id === T.method}">
       <span class="l"><span class="ic">${METHOD_ICON[m.id] || ICON.card}</span><span class="copy">${esc(t(m.title))}${m.hint ? `<small>${esc(t(m.hint))}</small>` : ""}</span></span>
-      ${m.available ? `<span class="radio ${m.id === T.method ? "on" : ""}" aria-hidden="true">${m.id === T.method ? ICON.check : ""}</span>` : `<span class="pill mut">${t("Скоро")}</span>`}</button>`).join("")}</div>`;
+      ${m.available ? `<span class="radio ${m.id === T.method ? "on" : ""}" aria-hidden="true">${m.id === T.method ? ICON.check : ""}</span>` : `<span class="pill mut">${t("Скоро")}</span>`}</button>`).join("")}</div>
+    ${S.me.search_flow ? (P.terms_url
+      ? `<label class="note" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="paymentTerms" ${T.termsAccepted ? "checked" : ""}> <span>Принимаю <a href="${esc(P.terms_url)}" target="_blank" rel="noopener noreferrer">условия покупки</a></span></label>`
+      : '<p class="note">Покупка пока недоступна.</p>') : ""}
+    ${T.resume ? '<button class="btn soft" id="topupReturn" type="button">Вернуться к сообщению</button>' : ""}`;
+  if (T.resume) $("topupReturn").onclick = () => { mainProgress(false); T.resume(); };
   body.scrollTop = scroll;
   body.querySelectorAll("[data-pack]").forEach((el) => el.onclick = () => { T.pack = el.dataset.pack; hap("select"); renderTopup(); });
   body.querySelectorAll("[data-method]").forEach((el) => el.onclick = () => {
@@ -1416,7 +1429,9 @@ function renderTopup() {
     const caption = T.method === "crypto"
       ? t("Оплатить {n} USDT", {n: usdt(pack.usdt)})
       : t("Оплатить {n} {w}", {n: fmt(pack.stars), w: plural(pack.stars, STARS)});
-    setMain(caption, pay);
+    const syncPay = () => setMain(caption, pay, {enabled: !T.paying && (!S.me.search_flow || !!(P.terms_url && T.termsAccepted))});
+    if ($("paymentTerms")) $("paymentTerms").onchange = e => { T.termsAccepted = e.target.checked; syncPay(); };
+    syncPay();
   }
   syncBack();
 }
@@ -1487,24 +1502,39 @@ function reportPaymentEvent(payload, event, errorCode = "none") {
 }
 async function pay() {
   const T = S.topup;
+  const active = () => S.topup === T && S.layer === "topup";
+  const terms = S.me.search_flow ? S.packs.terms_url : null;
+  if (!active() || T.paying || (S.me.search_flow && !(terms && T.termsAccepted))) return;
+  T.paying = true;
   mainProgress(true);
+  const finish = () => {
+    T.paying = false;
+    if (active()) { mainProgress(false); renderTopup(); }
+  };
   let inv;
-  try { inv = await api("invoice", "POST", {pack_id: T.pack, method: T.method}); }
-  catch (e) { mainProgress(false); toast(e.message); return; }
-  mainProgress(false);
-  if (inv.method === "crypto") { showCrypto(inv); return; }
+  try { inv = await api("invoice", "POST", {pack_id: T.pack, method: T.method, ...(terms ? {accepted_terms:terms} : {})}); }
+  catch (e) { finish(); if (active()) toast(e.message); return; }
+  if (!active()) { finish(); return; }
+  if (inv.method === "crypto") { T.paying = false; mainProgress(false); showCrypto(inv); return; }
   const done = async (status) => {
     if (["paid", "pending", "failed", "cancelled"].includes(status)) reportPaymentEvent(inv.payload, status);
     if (status === "paid" || status === "pending") {
-      mainProgress(true);
+      if (active()) mainProgress(true);
       try {
         for (let attempt = 0; attempt < 8; attempt++) {
           const receipt = DEMO ? {status: "paid"} : await api("invoice/" + encodeURIComponent(inv.payload));
           if (receipt.status === "paid") {
+            const previous = S.me;
             await refreshMe();
+            if (S.me === previous && S.me?.search_flow && Number.isSafeInteger(receipt.search_balance))
+              S.me.search_flow.balance = receipt.search_balance;
             hap("success");
             toast(t("Оплачено! Сообщения уже на балансе"));
-            closeSheet();
+            if (active()) {
+              mainProgress(false);
+              if (T.resume) T.resume();
+              else closeSheet();
+            }
             if (S.tab === "profile") renderProfile();
             return;
           }
@@ -1512,11 +1542,14 @@ async function pay() {
         }
       } catch (_) {
         // The server receipt, rather than a client event, remains the source of truth.
-      } finally { mainProgress(false); }
-      toast(t("Проверяем оплату. Можно закрыть — мы напишем"));
-    } else if (status === "failed") {
-      hap("error");
-      toast(t("Оплата не прошла. Попробуйте ещё раз"));
+      } finally { finish(); }
+      if (active()) toast(t("Проверяем оплату. Можно закрыть — мы напишем"));
+    } else {
+      finish();
+      if (status === "failed" && active()) {
+        hap("error");
+        toast(t("Оплата не прошла. Попробуйте ещё раз"));
+      }
     }
   };
   if (DEMO) { demoPay(inv.payload); done("paid"); return; }
@@ -1525,6 +1558,7 @@ async function pay() {
     reportPaymentEvent(inv.payload, "opened");
   } catch (e) {
     reportPaymentEvent(inv.payload, "open_failed", e.message || e.name);
+    finish();
     hap("error");
     toast(t("Не удалось открыть оплату. Обновите Telegram и попробуйте ещё раз."));
   }

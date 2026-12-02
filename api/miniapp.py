@@ -25,6 +25,7 @@ import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -499,18 +500,20 @@ class OutreachIn(BaseModel):
     text: str = Field(min_length=MIN_TEXT_LEN, max_length=1000)
 
 
-@router.post("/api/search-outreach", dependencies=[Depends(require_search_flow)])
-def search_outreach(body: OutreachIn, user: dict = Depends(current_user)) -> dict:
+@router.post("/api/search-outreach", response_model=None, dependencies=[Depends(require_search_flow)])
+def search_outreach(body: OutreachIn, user: dict = Depends(current_user)) -> dict | JSONResponse:
     text = body.text.strip()
     if len(text) < MIN_TEXT_LEN:
         raise HTTPException(400, "Сообщение слишком короткое")
     status, count = store.enqueue_outreach(user["tg_id"], [(r.search_id, r.id) for r in body.recipients],
                                            text, MAX_PENDING_TAPS, free=free_mode())
+    if status == "payment":
+        return JSONResponse({"detail": "Недостаточно оплаченных сообщений",
+                             "balance": store.paid_messages(user["tg_id"])}, status_code=402)
     if status != "queued":
         code, detail = {"missing": (404, "Получатель не найден"),
                         "busy": (429, "В очереди нет места для всей группы"),
-                        "duplicate": (409, "Одному из получателей уже написали или поставили сообщение в очередь"),
-                        "payment": (402, "Недостаточно оплаченных сообщений")}[status]
+                        "duplicate": (409, "Одному из получателей уже написали или поставили сообщение в очередь")}[status]
         raise HTTPException(code, detail)
     return {"queued": count, "balance": store.paid_messages(user["tg_id"]), "limit": MAX_PENDING_TAPS}
 @router.post("/api/searches/{search_id}/cancel", dependencies=[Depends(require_search_flow)])
@@ -911,18 +914,35 @@ async def ops_reply(tg_id: int, body: SupportIn, user: dict = Depends(current_op
     return ops_thread(tg_id, user)
 
 
+def _outreach_terms_url() -> str | None:
+    # Без опубликованных условий новые счета не выставляем.
+    raw = os.getenv("MINIAPP_OUTREACH_TERMS_URL", "").strip()
+    if len(raw) > 1024 or any(ch.isspace() or ord(ch) < 32 for ch in raw) or "\\" in raw:
+        return None
+    try:
+        url = urlsplit(raw)
+        return raw if url.scheme == "https" and url.hostname and not url.username and not url.password else None
+    except ValueError:
+        return None
+
+
 @router.get("/api/packs")
 def get_packs(user: dict = Depends(current_user)) -> dict:
     rubles = {pack["id"]: pack["rub"] for pack in yookassa.PACKS}
     if user["tg_id"] == yookassa.OWNER_ID:
         rubles[TEST_PACK["id"]] = 1
     catalog = [{**pack, "rub": rubles.get(pack["id"])} for pack in packs_for_user(user)]
+    if search_flow():
+        # В Mini App покупка цифровой услуги идёт только через Telegram Stars.
+        catalog = [{k: v for k, v in p.items() if k not in ("rub", "usdt")} for p in catalog]
+        return {"packs": catalog, "methods": [METHODS[0]], "rub_available": False,
+                "terms_url": _outreach_terms_url()}
     return {"packs": catalog, "methods": visible_methods(), "rub_available": yookassa.active()}
 
 
 @router.post("/api/checkout-link")
 def checkout_link(response: Response, user: dict = Depends(current_user)) -> dict:
-    if free_mode() or not yookassa.active():
+    if search_flow() or not yookassa.active():
         raise HTTPException(status_code=409, detail="Оплата в рублях временно недоступна")
     response.headers["Cache-Control"] = "no-store"
     return {"url": yookassa.public_url() + "/", "code": yookassa.issue_login_code(user["tg_id"], handoff=True)}
@@ -931,12 +951,20 @@ def checkout_link(response: Response, user: dict = Depends(current_user)) -> dic
 class InvoiceIn(BaseModel):
     pack_id: str
     method: str = "stars"
+    accepted_terms: str | None = Field(default=None, max_length=1024)
 
 
 @router.post("/api/invoice")
 async def invoice(body: InvoiceIn, user: dict = Depends(current_user)) -> dict:
     if free_mode():
         raise HTTPException(status_code=409, detail="Сейчас сообщения отправляются бесплатно")
+    terms_url = None
+    if search_flow():
+        if body.method != "stars":
+            raise HTTPException(status_code=400, detail="В приложении оплата доступна через Telegram Stars")
+        terms_url = _outreach_terms_url()
+        if not terms_url or body.accepted_terms != terms_url:
+            raise HTTPException(status_code=409, detail="Откройте актуальные условия покупки и подтвердите согласие")
     pack = next((p for p in packs_for_user(user) if p["id"] == body.pack_id), None)
     if pack is None:
         raise HTTPException(status_code=404, detail="Пакет не найден")
@@ -955,7 +983,8 @@ async def invoice(body: InvoiceIn, user: dict = Depends(current_user)) -> dict:
         raise HTTPException(status_code=400, detail="Этот способ оплаты пока недоступен")
     payload = "mini-" + secrets.token_hex(12)
     payment_id = store.create_payment(user["tg_id"], pack_id=pack["id"], messages=int(pack["messages"]),
-                                      amount=int(pack["stars"]), currency="XTR", method="stars", payload=payload)
+                                      amount=int(pack["stars"]), currency="XTR", method="stars", payload=payload,
+                                      terms_url=terms_url)
     try:
         link = await bot.create_stars_invoice(
             title=f"{pack['messages']} сообщений",
@@ -974,7 +1003,8 @@ def invoice_status(payload: str, user: dict = Depends(current_user)) -> dict:
     pay = store.get_payment_by_payload(payload)
     if pay is None or pay["tg_id"] != user["tg_id"]:
         raise HTTPException(status_code=404, detail="Заказ не найден")
-    return {"status": pay["status"], "balance": (store.get_user(user["tg_id"]) or {}).get("balance", 0)}
+    return {"status": pay["status"], "balance": (store.get_user(user["tg_id"]) or {}).get("balance", 0),
+            **({"search_balance": store.paid_messages(user["tg_id"])} if search_flow() else {})}
 
 
 class PaymentEventIn(BaseModel):
@@ -1045,8 +1075,10 @@ async def _handle_update(update: dict) -> None:
     pcq = update.get("pre_checkout_query")
     if pcq:
         pay = store.get_payment_by_payload(pcq.get("invoice_payload", ""))
-        ok = (_stars_payment_matches(pay, pcq, (pcq.get("from") or {}).get("id"))
-              and pay["status"] == "pending")
+        ok = bool(pay and _stars_payment_matches(pay, pcq, (pcq.get("from") or {}).get("id"))
+                  and pay["status"] == "pending"
+                  and (not search_flow() or (not free_mode() and pay.get("terms_url")
+                                             and pay["terms_url"] == _outreach_terms_url())))
         params = {"pre_checkout_query_id": pcq["id"], "ok": ok}
         if not ok:
             lang = bot.lang_of(store.get_user(pcq["from"]["id"]) if pcq.get("from") else None)
@@ -1080,6 +1112,12 @@ async def _handle_update(update: dict) -> None:
                        text="Код входа на сайт «Клиент в один клик»:\n\n" + code
                        + "\n\nВведите его на странице, где запросили вход. Код действует 10 минут. "
                          "Не сообщайте его другим людям.")
+        return
+    command = (msg.get("text") or "").strip().split(maxsplit=1)
+    if (command and command[0].lower().split("@", 1)[0] == "/paysupport"
+            and (msg.get("chat") or {}).get("type") == "private" and (msg.get("from") or {}).get("id") == chat_id):
+        await bot.send(chat_id, "По оплате и возвратам напишите в поддержку сервиса. Не отправляйте пароли или платёжные данные.",
+                       button="Поддержка по оплате", query="support=1")
         return
     if not msg.get("successful_payment") and await _handle_operator(msg):
         return

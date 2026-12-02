@@ -818,7 +818,7 @@ const SearchFlow = (() => {
     await refresh();
   }
 
-  function composeRecipients(recipients) {
+  function composeRecipients(recipients, draft = "") {
     if (!recipients.length) return;
     const free = S.me.search_flow.free;
     const count = recipients.length;
@@ -833,13 +833,24 @@ const SearchFlow = (() => {
         <button class="btn soft" id="outreachClear" type="button">Написать с нуля</button></div>
       <label class="search-field">Текст сообщения<textarea id="outreachText" maxlength="1000" placeholder="Введите сообщение…"></textarea></label>
       ${count > 1 ? '<p class="note">Все получат один и тот же текст.</p>' : ""}
-      ${free ? "" : `<p class="note">Будет списано сообщений: ${count}.</p>`}<p class="err" id="outreachError" role="alert" hidden></p>`;
+      ${free ? "" : `<p class="note">Нужно отправок: ${count}. <span id="outreachBalance">Доступно: ${Number(S.me.search_flow.balance) || 0}</span>. Если сообщение не уйдёт, отправка вернётся на баланс.</p>`}<p class="err" id="outreachError" role="alert" hidden></p>`;
     const field = $("outreachText"), err = $("outreachError");
+    field.value = draft;
     let sending = false;
-    const confirm = () => setMain(`Отправить · ${count}`, send, {enabled: !sending && field.value.trim().length >= 10});
+    const shortage = () => free ? 0 : Math.max(0, count - (Number(S.me.search_flow.balance) || 0));
+    const topup = () => {
+      const saved = field.value;
+      return openTopup({minimum: shortage(), resume: () => composeRecipients(recipients, saved),
+        active: () => field.isConnected && S.layer === "search-message"});
+    };
+    const confirm = () => {
+      if (!free) $("outreachBalance").textContent = `Доступно: ${Number(S.me.search_flow.balance) || 0}`;
+      if (shortage()) setMain("Пополнить баланс", topup, {enabled: !sending});
+      else setMain(`Отправить · ${count}`, send, {enabled: !sending && field.value.trim().length >= 10});
+    };
     async function send() {
       const text = field.value.trim();
-      if (sending || text.length < 10) return;
+      if (sending || text.length < 10 || shortage()) return;
       sending = true;
       field.readOnly = true;
       mainProgress(true);
@@ -853,6 +864,9 @@ const SearchFlow = (() => {
         if (S.tab === "collections") collections();
         refreshMe();
       } catch (error) {
+        if (!free && error.status === 402) {
+          S.me.search_flow.balance = Number.isSafeInteger(error.data?.balance) ? error.data.balance : 0;
+        }
         if (field.isConnected && S.layer === "search-message") {
           err.textContent = error.message;
           err.hidden = false;

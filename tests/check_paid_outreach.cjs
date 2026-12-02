@@ -1,0 +1,119 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname, '../api/static/miniapp-search.js'), 'utf8');
+const people = [{id:0,search_id:1,name:'Первый'},{id:1,search_id:1,name:'Второй'}];
+const html = fs.readFileSync(path.join(__dirname, '../api/miniapp.html'), 'utf8');
+const checkoutCode = html.slice(html.indexOf('async function openTopup('), html.indexOf('/* ── Чаты'));
+
+function checkoutFixture(terms) {
+  const state = {me:{search_flow:{free:false,balance:0}},tab:'collections'};
+  const nodes = {sheetBody:{querySelectorAll:()=>[]},topupReturn:{},paymentTerms:terms ? {} : null};
+  const calls = [];
+  let main, callback, status = 'pending', resumed = 0;
+  const app = vm.runInNewContext(checkoutCode + '\n({openTopup,pay})', {
+    S:state, $:id=>nodes[id], esc:String, fmt:String, plural:()=>'', t:s=>s, STAR:'', STARS:[], MSG:[],
+    DEMO:false, ICON:{}, METHOD_ICON:{}, syncBack(){}, toast(){}, hap(){}, mainProgress(){},
+    reportPaymentEvent(){}, openSheet:layer=>{state.layer=layer;}, closeSheet:()=>{state.layer=null;},
+    setMain:(label, run, opts)=>{main={label,run,opts};}, refreshMe:async()=>{}, setTimeout:fn=>fn(),
+    tg:{openInvoice:(link,done)=>{callback=done;}},
+    api:async (route, method, body)=>{
+      calls.push({route,method,body});
+      if (route === 'packs') return {packs:[{id:'p100',messages:100,stars:240},{id:'small',messages:5,stars:20}],methods:[],terms_url:terms};
+      if (route === 'invoice') return {link:'test-invoice',payload:'fixture'};
+      if (route === 'invoice/fixture') return {status,search_balance:5};
+      throw Error(`Неожиданный запрос: ${route}`);
+    },
+    fetch:()=>Promise.resolve(), AbortController, clearTimeout(){},
+  });
+  return {app,state,nodes,calls,main:()=>main,resumed:()=>resumed,
+    open:()=>app.openTopup({minimum:2,resume:()=>{resumed++;state.layer='search-message';}}),
+    complete:async (client,server)=>{status=server;callback(client);await new Promise(setImmediate);}};
+}
+
+test('чекаут требует согласия и возвращает к черновику только после подтверждения сервера', async () => {
+  const terms = 'https://example.test/terms-v1';
+  const f = checkoutFixture(terms);
+  await f.open();
+  assert.equal(f.state.topup.pack,'small');
+  assert.equal(f.main().opts.enabled,false);
+  await f.app.pay();
+  assert.deepEqual(f.calls.map(x=>x.route),['packs']);
+  f.nodes.paymentTerms.onchange({target:{checked:true}});
+  assert.equal(f.main().opts.enabled,true);
+  await f.main().run();
+  assert.equal(f.calls[1].body.accepted_terms,terms);
+  await f.complete('paid','pending');
+  assert.equal(f.resumed(),0);
+  await f.main().run();
+  await f.complete('paid','paid');
+  assert.equal(f.resumed(),1);
+  assert.equal(f.state.me.search_flow.balance,5);
+  assert.ok(f.calls.every(x=>!x.route.includes('search-outreach')));
+});
+
+test('без опубликованных условий выставить счёт нельзя', async () => {
+  const f = checkoutFixture(null);
+  await f.open();
+  assert.equal(f.main().opts.enabled,false);
+  await f.app.pay();
+  assert.deepEqual(f.calls.map(x=>x.route),['packs']);
+});
+
+function fixture({balance=0, free=false, api} = {}) {
+  const nodes = new Map(), posts = [];
+  const $ = id => {
+    if (!nodes.has(id)) nodes.set(id, {isConnected:true, focus(){}, value:''});
+    return nodes.get(id);
+  };
+  const S = {me:{user:{id:1},search_flow:{free,balance}},tab:'home'};
+  let main, checkout;
+  const flow = vm.runInNewContext(source.replace('return { renderHome,', 'return { composeRecipients, renderHome,') + '\nSearchFlow', {
+    S, $, esc:String, setMain:(label, run, opts)=>{main={label,run,opts};},
+    openSheet:layer=>{S.layer=layer;}, closeSheet:()=>{S.layer=null;},
+    openTopup:options=>{checkout=options;}, refreshMe(){}, mainProgress(){}, toast(){},
+    localStorage:{getItem:()=>null,setItem(){}},
+    api:async (route, method, body)=>{posts.push({route,method,body});return api ? api() : {queued:2,balance:0};}
+  });
+  flow.composeRecipients(people);
+  const text = 'Здравствуйте! Мой черновик.';
+  $('outreachText').value = text;
+  $('outreachText').oninput();
+  return {S,$,text,posts,main:()=>main,checkout:()=>checkout};
+}
+
+test('нехватка баланса ведёт к пополнению, возврат восстанавливает текст без отправки', async () => {
+  const f = fixture({balance:1});
+  assert.match(f.$('sheetBody').innerHTML, /Доступно: 1/);
+  assert.match(f.main().label, /Пополнить/);
+  await f.main().run();
+  assert.equal(f.checkout().minimum, 1);
+  assert.equal(f.posts.length, 0);
+  f.S.me.search_flow.balance = 3;
+  f.checkout().resume();
+  assert.equal(f.$('outreachText').value, f.text);
+  assert.match(f.main().label, /Отправить/);
+  assert.equal(f.posts.length, 0);
+  await f.main().run();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].body.recipients.length, 2);
+});
+
+test('402 на устаревшем балансе переключает на пополнение, но сам его не открывает', async () => {
+  const f = fixture({balance:2, api:()=>{throw Object.assign(new Error('Недостаточно'), {status:402, data:{balance:1}});}});
+  await f.main().run();
+  assert.equal(f.checkout(), undefined);
+  assert.equal(f.posts.length, 1);
+  assert.match(f.main().label, /Пополнить/);
+  assert.equal(f.$('outreachText').value, f.text);
+});
+
+test('бесплатный режим не показывает оплату и не блокирует отправку', async () => {
+  const f = fixture({free:true});
+  assert.match(f.main().label, /Отправить/);
+  assert.doesNotMatch(f.$('sheetBody').innerHTML, /Доступно: /);
+  await f.main().run();
+  assert.equal(f.posts.length,1);
+});

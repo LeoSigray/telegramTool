@@ -215,6 +215,8 @@ def init_store() -> None:
         if "op_read" not in {r["name"] for r in c.execute("PRAGMA table_info(mini_support)")}:
             c.execute("ALTER TABLE mini_support ADD COLUMN op_read INTEGER NOT NULL DEFAULT 0")
             c.execute("UPDATE mini_support SET op_read=1")        # всё, что было до появления панели, уже прочитано
+        if "terms_url" not in {r["name"] for r in c.execute("PRAGMA table_info(mini_payments)")}:
+            c.execute("ALTER TABLE mini_payments ADD COLUMN terms_url TEXT")
         # Человек найден, но отправить некем: отмечаем момент, когда воркер уткнулся в пустой пул.
         # Только в этом случае покупателю предлагается забрать попытку — обычный поиск человека
         # идёт как шёл, без кнопок, иначе мы бы дёргали его на каждом нажатии.
@@ -1570,12 +1572,12 @@ def operator_ids() -> list[int]:
 # ──────────────────────────────────────────────────────────────────────────
 
 def create_payment(tg_id: int, *, pack_id: str, messages: int, amount: int,
-                   currency: str, method: str, payload: str) -> int:
+                   currency: str, method: str, payload: str, terms_url: str | None = None) -> int:
     with _conn() as c:
         cur = c.execute(
-            "INSERT INTO mini_payments (tg_id, pack_id, messages, amount, currency, method, payload, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (tg_id, pack_id, messages, amount, currency, method, payload, _now()))
+            "INSERT INTO mini_payments (tg_id, pack_id, messages, amount, currency, method, payload, created_at, terms_url)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (tg_id, pack_id, messages, amount, currency, method, payload, _now(), terms_url))
         return int(cur.lastrowid)
 
 
