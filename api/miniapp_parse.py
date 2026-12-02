@@ -249,6 +249,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 params.max_minutes = _search_minutes(search)
                 params.days = _people_read_days(filters)
                 params.prioritize_saved_sources = True
+                params.discovery_first = filters.get("_policy", {}).get("name") == "expanded"
                 params.radar_continuous = True
                 params.radar_keywords = tuple(dict.fromkeys(
                     q.strip()[:100] for q in re.split(r"[,;\n·]+", filters["keywords"]) if q.strip()))[:5]
@@ -389,7 +390,8 @@ async def _find_sources(user, search, items):
                 name, client = picked
                 tried.add(name)
                 try:
-                    return await collect_sources(client, search, items, youtube)
+                    return await collect_sources(client, search, items, youtube,
+                        on_found=lambda: store.publish_search_results(search['id'], list(items.values())))
                 except FloodWaitError as error:
                     _mark_flood(name, error.seconds)
         if not items:
@@ -406,8 +408,13 @@ def _search_minutes(search: dict) -> float:
 
 
 async def _run_search(search: dict) -> None:
-    items = {item["username"].casefold(): item for item in search.get("items", [])
-             if search["kind"] == "people" and item.get("username")}
+    # После восстановления продолжаем тот же список: ключи и отзывы не исчезают.
+    items = {}
+    for item in search.get("items", []):
+        key = (item.get("username", "") if search["kind"] == "people"
+               else item.get("url", "").removeprefix("https://t.me/").rstrip("/"))
+        if key:
+            items[key.casefold()] = item
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
         async with asyncio.timeout(_search_minutes(search) * 60):
@@ -445,6 +452,12 @@ async def _run_search(search: dict) -> None:
 async def _run_cancelable_search(search: dict) -> None:
     search_id = search["id"]
     if store.search_canceled(search_id):
+        return
+    policy = store.prepare_search_policy(search)
+    log.info("[miniapp-parse] стратегия %s: %s (%s)", search_id, policy['name'], policy['reason'])
+    if policy.get('blocked'):
+        log.warning("[miniapp-parse] поиск %s: обе стратегии ниже допустимого качества; цель требует уточнения", search_id)
+        store.finish_search(search_id, None)
         return
     # Отмена из HTTP записывается в БД; воркер прерывает свой текущий прогон.
     task = asyncio.create_task(_run_search(search))

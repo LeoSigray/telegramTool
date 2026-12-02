@@ -135,6 +135,7 @@ class Params:
                                       # до «посоветуйте», «подскажите», «кто делает»
     # пересечения: кто есть в нескольких чатах ниши (списки участников — без вступления в чаты)
     prioritize_saved_sources: bool = False
+    discovery_first: bool = False  # порядок обхода независим от способа чтения сообщений
     radar_continuous: bool = False   # радар заканчивает пакет по внешнему таймеру или отмене
     radar_keywords: tuple[str, ...] = ()
     members: bool = True

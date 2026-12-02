@@ -40,7 +40,7 @@ def topic_match(queries, text):
     return max(scores, key=lambda pair: pair[0], default=(0, ""))
 
 
-async def collect(client, search, items, youtube):
+async def collect(client, search, items, youtube, *, on_found=None):
     cfg = search["filters"]
     groups = search["kind"] == "groups"
     queries = phrases(search)
@@ -157,12 +157,18 @@ async def collect(client, search, items, youtube):
                 items[name] = {"name": title, "url": f"https://t.me/{name}", "members": members,
                                "last_activity": newest.isoformat() if newest else None,
                                **({"comments": comments} if not groups else {"topic_score": topic_score, "topic_phrase": topic_phrase})}
+                if on_found is not None:
+                    on_found()
             except FloodWaitError:
                 raise
             except (RPCError, ValueError, OSError):
                 misses["access"] += 1
 
-    await inspect(list(candidates.values())[:36])
+    entries = list(candidates.values())
+    if cfg.get('_policy', {}).get('name', 'focused') == 'focused':
+        # Меняется только порядок проверок; размер, гео и смысловой допуск прежние.
+        entries.sort(key=lambda pair: -topic_match(queries, f"{getattr(pair[1], 'title', '')} {pair[0]} {getattr(pair[1], 'about', '')}")[0])
+    await inspect(entries[:36])
     yt_error = False
     if not groups:
         previous = set(candidates)

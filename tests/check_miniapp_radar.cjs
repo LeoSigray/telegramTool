@@ -41,6 +41,13 @@ test('тап сразу открывает радар, затем видны о�
   assert.equal(fx.$('homeSearchRadar').hidden, true);
 });
 
+test('остановка по качеству объясняет необходимость уточнить цель', async () => {
+  const fx = fixture({kind:'people'}, (path, method) => Promise.resolve(method === 'POST' ? {id:7} :
+    {items:[{kind:'people',status:'failed',count:0,reason:'review_goal'}]}));
+  await fx.flow.start();
+  assert.match(fx.$('hint').textContent, /Уточните цель/);
+});
+
 test('без настроек радар предлагает выбор, не отправляя запрос', async () => {
   const fx = fixture(null, () => assert.fail('не должен запускать поиск'));
   fx.flow.renderHome();
@@ -100,6 +107,9 @@ test('главная показывает онлайн, настройки от�
   fx.$('searchSetupBtn').onclick();
   assert.match(fx.html(), /data-filter-section="people"[\s\S]*data-filter-section="groups"[\s\S]*data-filter-section="channels"/);
   assert.match(fx.html(), /id="searchSettingsProject"/);
+  assert.ok(fx.html().indexOf('name="search-goal"') < fx.html().indexOf('id="searchSettingsProject"'));
+  assert.match(fx.html(), /Показываем результаты после проверки\. Обязательные условия не меняем\./);
+  assert.doesNotMatch(fx.html(), /name="search-goal"[^>]*required/);
   assert.doesNotMatch(fx.html(), /id="home-filter-/);
 });
 

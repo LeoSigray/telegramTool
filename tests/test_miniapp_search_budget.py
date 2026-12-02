@@ -118,6 +118,34 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(parser, 'DAYS', 45):
             self.assertEqual(parser._people_read_days({'days': 1, 'freshness_hours': 0}), 45)
 
+    async def test_policy_keeps_same_harvest_mode_for_both_orders(self):
+        from contextlib import nullcontext
+        from parsing.smart.settings import Params
+        for strategy, discovery_first in (('focused', False), ('expanded', True)):
+            params = Params(channel='test')
+            search = {'id':1, 'kind':'people', 'filters':{'brief':'', 'keywords':'',
+                      'language':'ru', '_policy':{'name':strategy}}}
+            with patch.object(parser, '_lease_client', return_value=nullcontext(('test', AsyncMock()))), \
+                    patch.object(parser, '_params', return_value=params), \
+                    patch.object(parser, '_flood_seconds', return_value=0), \
+                    patch.object(parser, 'run_smart_parse', new_callable=AsyncMock):
+                await parser.find_people({'tg_id':1}, 5, search=search, items={})
+            self.assertTrue(params.prioritize_saved_sources)
+            self.assertEqual(getattr(params, 'discovery_first', False), discovery_first)
+
+    async def test_recovered_sources_keep_already_published_cards(self):
+        for kind in ('groups', 'channels'):
+            previous = {'name':'Сохранённый', 'url':'https://t.me/saved_source'}
+            search = {'id':7, 'tg_id':1, 'kind':kind, 'project':'тема',
+                      'project_kind':'topic', 'filters':{}, 'items':[previous]}
+            async def collect(user, search, items):
+                self.assertEqual(items, {'saved_source':previous})
+                items['new_source'] = {'name':'Новый', 'url':'https://t.me/new_source'}
+            with patch.object(parser, '_find_sources', side_effect=collect), patch.object(store, 'finish_search') as finish:
+                await parser._run_search(search)
+            self.assertIsNotNone(finish.call_args.args[1])
+            self.assertEqual(len(finish.call_args.args[1]), 2)
+
     async def test_search_batch_gets_60_minutes_split_by_type(self):
         for parts, seconds in ((1, 3600), (2, 1800), (3, 1200)):
             with self.subTest(parts=parts), patch.object(parser, 'MAX_MINUTES', 15), \

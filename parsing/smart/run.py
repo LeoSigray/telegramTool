@@ -374,7 +374,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
                 log.info("источники", f"зёрна клиента сброшены: удалено {store.clear_seeds(params.cache_identity)}")
             if params.graph and not params.reset_seeds:
                 load_saved_seeds(store, state, params, log)
-                if params.prioritize_saved_sources:
+                if params.prioritize_saved_sources and not params.discovery_first:
                     queue.extend(await saved_seed_queue(client, state, params, log))
                     report.extend(src for src, _ in queue)
 

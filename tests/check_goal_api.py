@@ -34,4 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert client.post(base+'search-goal', json={'goal':'Найти работодателей'}).status_code == 200
         assert client.get(base+'search-feed').json()['people'][0]['result_key'] == row['result_key']
         assert client.post(base+'search-outreach', json={}).status_code == 404
+        blocked = store.create_search(1, 'groups', {})
+        with store._conn() as db:
+            db.execute("UPDATE mini_searches SET status='failed',filters=json_set(filters,'$._policy.blocked',json('true')) WHERE id=?", (blocked,))
+        assert client.get(base+f'search-batches/{blocked}').json()['items'][0]['reason'] == 'review_goal'
         print('HTTP: цель, режимы, изоляция, валидация, владение, отзыв, TTFL — проверено; отправка отсутствует')

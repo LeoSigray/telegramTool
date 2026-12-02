@@ -426,7 +426,8 @@ def _search_batch(tg_id: int, batch: int, *, cancel: bool = False) -> dict:
     rows = store.get_search_batch(tg_id, batch, cancel=cancel)
     if rows is None:
         raise HTTPException(404, "Поиск не найден")
-    return {"items": [{"kind": row["kind"], "status": row["status"], "count": len(row["items"])} for row in rows]}
+    return {"items": [{"kind": row["kind"], "status": row["status"], "count": len(row["items"]),
+                      "reason": "review_goal" if row["filters"].get("_policy", {}).get("blocked") else None} for row in rows]}
 
 
 @router.get("/api/search-batches/{batch}", dependencies=[Depends(require_search_flow)])

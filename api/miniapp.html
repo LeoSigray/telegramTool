@@ -422,8 +422,19 @@ fieldset.filter-block{border:0;padding-inline:0}
 .filter-chips input:checked+span{background:var(--blue-soft);color:var(--blue-ink);border-color:var(--blue);font-weight:600}
 .filter-chips input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
 .filter-period-note{padding-top:6px}
-.group-weights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
-.group-weights input{width:100%;min-width:0}
+/* Подписи и нативные select остаются в одной колонке на узком экране. */
+.search-field{min-width:0;grid-template-columns:minmax(0,1fr)}
+.search-field select,.search-field textarea{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.search-goal{padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
+.search-goal textarea{font-size:16px;line-height:1.4;padding:10px;resize:vertical}
+.search-check-note{margin:0;font-size:13px;line-height:1.4}
+.filter-more summary small{padding-top:5px;font-weight:400;overflow-wrap:anywhere}
+fieldset.filter-block{min-inline-size:0}
+.group-rank .search-field{display:grid}
+.group-why summary{min-height:44px}
+.search-card .grow{min-width:0}
+[data-feedback] button{min-height:44px}
+.person-expand{min-height:44px}
 .group-rank summary,.group-why summary{cursor:pointer;padding:12px 0;color:var(--blue-ink)}
 .group-rank form{padding-bottom:12px}
 .group-rank form>.btn{margin-top:8px}
@@ -624,7 +635,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=goal-search-1"></script>
+<script src="static/miniapp-search.js?v=simple-auto-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;

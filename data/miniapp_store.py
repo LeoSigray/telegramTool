@@ -53,6 +53,7 @@ def init_store() -> None:
                 at TEXT NOT NULL,
                 payload TEXT NOT NULL DEFAULT '{}'
             );
+            CREATE INDEX IF NOT EXISTS ix_mini_search_events_lookup ON mini_search_events(search_id,event);
             CREATE TABLE IF NOT EXISTS mini_users (
                 tg_id         INTEGER PRIMARY KEY,
                 username      TEXT,
@@ -520,6 +521,8 @@ def get_search_batch(tg_id: int, batch: int, *, cancel: bool = False) -> list[di
     with _conn() as c:
         if cancel:
             c.execute("BEGIN IMMEDIATE")
+            c.execute("INSERT INTO mini_search_events(search_id,event,at)"
+                      " SELECT id,'canceled',? FROM mini_searches WHERE " + key + " AND status IN ('queued','running')", (_now(), *args))
             c.execute("UPDATE mini_searches SET status='canceled' WHERE " + key + " AND status IN ('queued','running')", args)
         rows = c.execute("SELECT * FROM mini_searches WHERE " + key + " ORDER BY id", args).fetchall()
         return [_search_record(row) for row in rows] if rows else None
@@ -581,7 +584,7 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
             "SELECT s.id,s.kind,s.items,s.filters,s.status FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
             " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
             " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
-            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.kind='people' AND s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id, goal),
+            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id, goal),
         )
         for row in rows:
             kind = row["kind"]
@@ -611,7 +614,14 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                         entry["conversation_id"] = threads.get(identity)
                     feed[kind].append(entry)
                 else:
-                    feed[kind].append({k: item[k] for k in ("name", "url", "members", "last_activity", "comments", "topic_score", "topic_phrase") if k in item})
+                    entry = {k: item[k] for k in ("name", "url", "members", "last_activity", "comments", "topic_score", "topic_phrase") if k in item}
+                    if live:
+                        key = search_result_key(kind, item)
+                        entry.update(search_id=row["id"], id=idx, result_key=key)
+                        feedback = c.execute("SELECT suitable,reason FROM mini_search_feedback WHERE search_id=? AND result_key=?", (row["id"], key)).fetchone()
+                        if feedback:
+                            entry["feedback"] = {"suitable":bool(feedback["suitable"]), "reason":feedback["reason"]}
+                    feed[kind].append(entry)
     return feed
 
 
@@ -638,7 +648,7 @@ def save_search_feedback(tg_id: int, search_id: int, result_key: str, suitable: 
 
 def search_quality(tg_id: int, search_id: int) -> dict | None:
     with _conn() as c:
-        row = c.execute("SELECT filters,items FROM mini_searches WHERE id=? AND tg_id=?", (search_id, tg_id)).fetchone()
+        row = c.execute("SELECT filters,items,created_at,status FROM mini_searches WHERE id=? AND tg_id=?", (search_id, tg_id)).fetchone()
         if not row:
             return None
         rated, suitable = c.execute("SELECT COUNT(*),COALESCE(SUM(suitable),0) FROM mini_search_feedback WHERE search_id=?", (search_id,)).fetchone()
@@ -646,8 +656,57 @@ def search_quality(tg_id: int, search_id: int) -> dict | None:
         ttfl = None
         if stamps.get("started") and stamps.get("first_result"):
             ttfl = max(0, (datetime.fromisoformat(stamps['first_result']) - datetime.fromisoformat(stamps['started'])).total_seconds())
+        batch = c.execute("SELECT MIN(at) FROM mini_search_events WHERE search_id=? AND event='first_batch'", (search_id,)).fetchone()[0]
+        from api.search_strategy import Bounds
         return {"rated": rated, "suitable": suitable, "returned": len(json.loads(row['items'])),
-                "ttfl_seconds": ttfl, "goal": json.loads(row['filters']).get('goal', '')}
+                "ttfl_seconds": ttfl, "goal": json.loads(row['filters']).get('goal', ''),
+                "first_batch_seconds": max(0, (datetime.fromisoformat(batch)-datetime.fromisoformat(row['created_at'])).total_seconds()) if batch else None,
+                "batch_size":Bounds().batch, "status":row['status'],
+                "policy":json.loads(row['filters']).get('_policy')}
+
+
+def search_policy_history(search: dict) -> list[dict]:
+    from api.search_strategy import Bounds, VERSION, cohort
+    signature = cohort(search)
+    history = []
+    with _conn() as c:
+        rows = c.execute("SELECT id,filters,created_at,status FROM mini_searches WHERE tg_id=? AND project=?"
+                         " AND project_kind=? AND kind=? AND status IN ('done','failed','canceled')"
+                         " ORDER BY id DESC LIMIT 100", (search['tg_id'], search['project'], search['project_kind'], search['kind'])).fetchall()
+        for row in rows:
+            filters = json.loads(row['filters'])
+            policy = filters.get('_policy', {})
+            if policy.get('version') != VERSION or policy.get('cohort') != signature:
+                continue
+            if not c.execute("SELECT 1 FROM mini_search_events WHERE search_id=? AND event='started' LIMIT 1", (row['id'],)).fetchone():
+                continue
+            event = c.execute("SELECT at,payload FROM mini_search_events WHERE search_id=? AND event='first_batch' ORDER BY at LIMIT 1", (row['id'],)).fetchone()
+            ratings, seconds = [], None
+            if event:
+                keys = json.loads(event['payload']).get('keys', [])
+                votes = dict(c.execute("SELECT result_key,suitable FROM mini_search_feedback WHERE search_id=?", (row['id'],)))
+                if len(set(keys)) == Bounds().batch and all(key in votes for key in keys):
+                    ratings = [(key, bool(votes[key])) for key in keys]
+                seconds = max(0, (datetime.fromisoformat(event['at']) - datetime.fromisoformat(row['created_at'])).total_seconds())
+            canceled = c.execute("SELECT MIN(at) FROM mini_search_events WHERE search_id=? AND event='canceled'", (row['id'],)).fetchone()[0]
+            observed = max(0, (datetime.fromisoformat(canceled) - datetime.fromisoformat(row['created_at'])).total_seconds()) if canceled else None
+            history.append({'strategy':policy['name'], 'attempt':policy.get('attempt', 0), 'batch_seconds':seconds, 'ratings':ratings,
+                            'censored':row['status'] == 'canceled' and seconds is None, 'observed_seconds':observed})
+    return history
+
+
+def prepare_search_policy(search: dict) -> dict:
+    from api.search_strategy import VERSION, choose, cohort
+    # При восстановлении не переименовываем уже начатый эксперимент.
+    existing = search['filters'].get('_policy')
+    if existing and existing.get('version') == VERSION:
+        return existing
+    choice = {**choose(search_policy_history(search)), 'cohort':cohort(search)}
+    with _conn() as c:
+        c.execute("UPDATE mini_searches SET filters=json_set(filters,'$._policy',json(?)) WHERE id=? AND tg_id=? AND status='running'",
+                  (json.dumps(choice), search['id'], search['tg_id']))
+    search['filters']['_policy'] = choice
+    return choice
 
 
 def claim_search(*, kinds: set[str] | None = None) -> dict | None:
@@ -665,20 +724,48 @@ def claim_search(*, kinds: set[str] | None = None) -> dict | None:
         return _search_record(row)
 
 
-def publish_search_people(search_id: int, items: list[dict]) -> None:
-    # Вызывающий только дописывает людей: индекс карточки не меняется во время поиска.
+def _record_publication(c, row, items):
+    from api.search_strategy import Bounds
+    at, sid = _now(), row["id"]
+    events = {r[0] for r in c.execute("SELECT event FROM mini_search_events WHERE search_id=?", (sid,))}
+    if items and 'first_result' not in events:
+        c.execute("INSERT INTO mini_search_events(search_id,event,at) VALUES (?,'first_result',?)", (sid, at))
+    if len(items) >= Bounds().batch and 'first_batch' not in events:
+        keys = [search_result_key(row['kind'], item) for item in items[:Bounds().batch]]
+        c.execute("INSERT INTO mini_search_events VALUES (?,'first_batch',?,?)", (sid, at, json.dumps({'keys':keys})))
+    before = len(json.loads(row['items']))
+    if len(items) > before:
+        categories = {}
+        for item in items[before:]:
+            category = item.get('evidence', {}).get('kind', row['kind'])
+            categories[category] = categories.get(category, 0) + 1
+        c.execute("INSERT INTO mini_search_events VALUES (?,'published',?,?)", (sid,at,json.dumps({'count':len(items),'new':len(items)-before,'categories':categories})))
+
+
+def publish_search_results(search_id: int, items: list[dict], *, kind: str | None = None) -> None:
+    # Транзакция не позволяет запоздалой публикации воскресить отменённый поиск.
     with _conn() as c:
-        if items:
-            c.execute("INSERT INTO mini_search_events(search_id,event,at) SELECT ?,'first_result',?"
-                      " WHERE EXISTS (SELECT 1 FROM mini_searches WHERE id=? AND status='running')"
-                      " AND NOT EXISTS (SELECT 1 FROM mini_search_events WHERE search_id=? AND event='first_result')",
-                      (search_id, _now(), search_id, search_id))
-        c.execute("UPDATE mini_searches SET items=? WHERE id=? AND kind='people' AND status='running'",
-                  (json.dumps(items, ensure_ascii=False), search_id))
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute("SELECT id,kind,items FROM mini_searches WHERE id=? AND status='running'", (search_id,)).fetchone()
+        if row is None or (kind is not None and row['kind'] != kind):
+            return
+        _record_publication(c, row, items)
+        c.execute("UPDATE mini_searches SET items=? WHERE id=? AND status='running'", (json.dumps(items, ensure_ascii=False), search_id))
+
+
+def publish_search_people(search_id: int, items: list[dict]) -> None:
+    publish_search_results(search_id, items, kind='people')
 
 
 def finish_search(search_id: int, items: list[dict] | None, *, stats: dict | None = None) -> None:
     with _conn() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute("SELECT id,kind,items FROM mini_searches WHERE id=? AND status='running'", (search_id,)).fetchone()
+        if row is None:
+            return
+        if items is not None:
+            _record_publication(c, row, items)
+        c.execute("INSERT INTO mini_search_events VALUES (?,'finished',?,?)", (search_id,_now(),json.dumps({'failed':items is None})))
         if items is None:
             c.execute("UPDATE mini_searches SET status='failed' WHERE id=? AND status='running'", (search_id,))
         elif stats is not None:
@@ -693,8 +780,10 @@ def finish_search(search_id: int, items: list[dict] | None, *, stats: dict | Non
 def cancel_search(tg_id: int, search_id: int) -> str | None:
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        c.execute("UPDATE mini_searches SET status='canceled' WHERE id=? AND tg_id=?"
-                  " AND status IN ('queued','running')", (search_id, tg_id))
+        changed = c.execute("UPDATE mini_searches SET status='canceled' WHERE id=? AND tg_id=?"
+                            " AND status IN ('queued','running')", (search_id, tg_id)).rowcount
+        if changed:
+            c.execute("INSERT INTO mini_search_events(search_id,event,at) VALUES (?,'canceled',?)", (search_id, _now()))
         row = c.execute("SELECT status FROM mini_searches WHERE id=? AND tg_id=?",
                         (search_id, tg_id)).fetchone()
         return row["status"] if row else None
