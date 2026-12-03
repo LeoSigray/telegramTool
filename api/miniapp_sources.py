@@ -43,6 +43,9 @@ def topic_match(queries, text):
 async def collect(client, search, items, youtube, *, on_found=None):
     cfg = search["filters"]
     groups = search["kind"] == "groups"
+    continuous = search.get('deadline_at') is not None
+    round_index = search.get('round_index', 0)
+    initial_count = len(items) if continuous else 0
     queries = phrases(search)
     discovery_queries = queries
     goal = cfg.get("goal", "")
@@ -65,6 +68,9 @@ async def collect(client, search, items, youtube, *, on_found=None):
             queries = discovery_queries
     if not queries:
         return
+    if round_index:
+        offset = round_index % len(discovery_queries)
+        discovery_queries = discovery_queries[offset:] + discovery_queries[:offset]
     city = (cfg.get("city") or "").strip() if groups else ""
     required = [words(q) for q in queries]
     city_terms = words(city)
@@ -109,8 +115,10 @@ async def collect(client, search, items, youtube, *, on_found=None):
         async def inspect(entries):
             nonlocal about_budget
             for name, ent in entries:
-                if not groups and len(items) >= 30:
+                if not groups and len(items) - initial_count >= 30:
                     return
+                if continuous and name in items:
+                    continue
                 try:
                     title = getattr(ent, "title", "") or name
                     about = getattr(ent, "about", "") or ""
@@ -201,12 +209,20 @@ async def collect(client, search, items, youtube, *, on_found=None):
         if cfg.get('_policy', {}).get('name', 'focused') == 'focused':
             # Меняется только порядок проверок; размер, гео и смысловой допуск прежние.
             entries.sort(key=lambda pair: -topic_match(queries, f"{getattr(pair[1], 'title', '')} {pair[0]} {getattr(pair[1], 'about', '')}")[0])
+        if continuous:
+            entries = [entry for entry in entries if entry[0] not in items]
+        if round_index and len(entries) > 36:
+            # Следующий раунд видит и хвост поиска, а не только первые 36 кандидатов.
+            offset = (36 * round_index) % len(entries)
+            entries = entries[offset:] + entries[:offset]
         await inspect(entries[:36])
         yt_error = False
         if not groups:
             previous = set(candidates)
             assert pending_youtube is not None
             names, yt_error = await pending_youtube
+            if continuous:
+                names = [name for name in names if name.lower() not in items]
             for name in names[:16]:
                 if any(entry[0] == name.lower() for entry in candidates.values()):
                     continue

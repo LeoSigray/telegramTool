@@ -38,7 +38,8 @@ from .miniapp_sources import collect as collect_sources, fresh_enough
 log = logging.getLogger(__name__)
 
 MAX_MINUTES = float(os.getenv("MINIAPP_PARSE_MINUTES", "15") or 15)  # старый поиск по нажатию
-SEARCH_MINUTES = float(os.getenv("MINIAPP_SEARCH_MINUTES", "60") or 60)  # общий бюджет радара
+SEARCH_MINUTES = float(os.getenv("MINIAPP_SEARCH_MINUTES", "60") or 60)  # прежние задачи с разделённым бюджетом
+SEARCH_WINDOW_SECONDS = 3 * 60 * 60  # Один срок для всех типов нового запуска радара.
 DAYS = int(os.getenv("MINIAPP_PARSE_DAYS", "30") or 30)              # окно свежести сообщений
 MAX_BATCH = 5                   # сколько людей ищем за один поиск, если нажали несколько раз подряд
 RESERVE = 10                    # запасные кандидаты: если лучший уже найден раньше, берём следующего
@@ -412,8 +413,21 @@ def _search_minutes(search: dict) -> float:
 
 
 def _people_remaining_seconds(search: dict) -> float:
+    if search.get('deadline_at') is not None:
+        return store.search_window_remaining(search)
     remaining = search.get("remaining_seconds")
     return _search_minutes(search) * 60 if remaining is None else remaining
+
+
+async def _find_people_pass(user: dict, search: dict, items: dict) -> None:
+    try:
+        await find_people(user, MAX_BATCH, search=search, items=items)
+    except ChannelProfileUnavailable:
+        brief = search["filters"]["brief"].strip()
+        if user["channel_kind"] != "channel" or not brief:
+            raise
+        log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search['id'])
+        await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH, search=search, items=items)
 
 
 async def _run_people_slice(user: dict, search: dict, items: dict) -> None:
@@ -423,15 +437,7 @@ async def _run_people_slice(user: dict, search: dict, items: dict) -> None:
     start = loop.time()
     try:
         async with asyncio.timeout(remaining):
-            try:
-                await find_people(user, MAX_BATCH, search=search, items=items)
-            except ChannelProfileUnavailable:
-                brief = search["filters"]["brief"].strip()
-                if user["channel_kind"] != "channel" or not brief:
-                    raise
-                log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search_id)
-                await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
-                                  search=search, items=items)
+            await _find_people_pass(user, search, items)
     except asyncio.CancelledError:
         # При остановке воркера сохраняем остаток; отменённую пользователем строку UPDATE не тронет.
         store.requeue_people_search(search_id, max(0, remaining - (loop.time() - start)), pause=0)
@@ -440,6 +446,37 @@ async def _run_people_slice(user: dict, search: dict, items: dict) -> None:
         # Передаём ход после полного прохода, а не посреди проверки кандидатов.
         log.info("[miniapp-parse] поиск %s: проход закончен, сохранено %s; в очередь", search_id, len(items))
         store.requeue_people_search(search_id, max(0, remaining - (loop.time() - start)), pause=PEOPLE_PASS_PAUSE_SEC)
+
+
+async def _run_window_slice(user: dict, search: dict, items: dict) -> None:
+    left = store.search_window_remaining(search)
+    if left <= 0:
+        store.finish_search(search['id'], list(items.values()))
+        return
+    window = asyncio.timeout(left)
+    stats = None
+    try:
+        async with window:
+            if search['kind'] == 'people':
+                await _find_people_pass(user, search, items)
+            else:
+                found = await _find_sources(user, search, items)
+                if search['kind'] == 'groups' and isinstance(found, dict):
+                    stats = found
+    except asyncio.CancelledError:
+        # Для рестарта сохраняем дедлайн; пользовательская отмена уже записана в БД.
+        store.requeue_window_search(search, pause=0)
+        raise
+    except TimeoutError:
+        if window.expired():
+            store.finish_search(search['id'], list(items.values()), stats=stats)
+            return
+        log.warning('[miniapp-parse] поиск %s: тайм-аут прохода, повторим', search['id'])
+    except Exception:
+        log.exception('[miniapp-parse] поиск %s: сбой прохода, повторим до дедлайна', search['id'])
+    store.publish_search_results(search['id'], list(items.values()))
+    # Даём аккаунту и очереди паузу, но не заканчиваем поиск при пустом проходе.
+    store.requeue_window_search(search, pause=PEOPLE_PASS_PAUSE_SEC, stats=stats)
 
 
 async def _run_search(search: dict) -> None:
@@ -452,6 +489,9 @@ async def _run_search(search: dict) -> None:
             items[key.casefold()] = item
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
+        if search.get('deadline_at') is not None:
+            await _run_window_slice(user, search, items)
+            return
         if search["kind"] == "people":
             await _run_people_slice(user, search, items)
             return
@@ -477,7 +517,7 @@ async def _run_cancelable_search(search: dict) -> None:
         return
     policy = store.prepare_search_policy(search)
     log.info("[miniapp-parse] стратегия %s: %s (%s)", search_id, policy['name'], policy['reason'])
-    if policy.get('blocked'):
+    if policy.get('blocked') and search.get('deadline_at') is None:
         log.warning("[miniapp-parse] поиск %s: обе стратегии ниже допустимого качества; цель требует уточнения", search_id)
         store.finish_search(search_id, None)
         return

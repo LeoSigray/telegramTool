@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert client.post(base+'search-batches', json={'searches':[{'kind':'people','people_mode':'ошибка'}]}).status_code == 422
         batch = client.post(base+'search-batches', json={'searches':[{'kind':'people','people_mode':'mixed','min_chats':3}]}).json()['id']
         assert store.get_search(1, batch)['filters']['goal'] == 'Найти работодателей'
+        assert store.get_search(1, batch)['filters']['_window_seconds'] == 10800
         assert store.get_search(1, batch)['filters']['people_mode'] == 'mixed'
         assert client.post(base+'search-goal', json={'goal':'Заказчики'}).status_code == 409
         assert client.post(base+'search-setup', json={'goal':'Заказчики','niche':'Мобильный маркетинг'}).status_code == 409

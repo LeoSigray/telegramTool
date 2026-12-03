@@ -29,7 +29,7 @@ def cohort(search):
     filters = {k: v for k, v in search['filters'].items()
                if not k.startswith('_') and k not in ('budget_parts',)}
     identity = [VERSION, search['tg_id'], search['project'], search['project_kind'], search['kind'], filters,
-                search['filters'].get('budget_parts', 1)]
+                (search['filters'].get('_window_seconds') or search['filters'].get('budget_parts', 1))]
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

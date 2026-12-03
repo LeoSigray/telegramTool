@@ -68,6 +68,18 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items['design_one'].get('description'), 'Правила; и описание')
         self.assertIsInstance(client.await_args.args[0], GetFullChannelRequest)
 
+    async def test_old_channel_cards_do_not_cap_a_new_window_round(self):
+        previous = {f'channel_{i}': {'url': f'https://t.me/channel_{i}'} for i in range(30)}
+        known = N(id=10, username='channel_0', title='Дизайн', broadcast=True, participants_count=100)
+        fresh = N(id=11, username='design_fresh', title='Дизайн', broadcast=True, participants_count=100)
+        client = AsyncMock(side_effect=[N(chats=[known, fresh]), N(full_chat=N(about='Дизайн и работа', participants_count=100))])
+        client.get_messages.return_value = []
+        await collect(client, {'kind':'channels','project':'дизайн','filters':{},'deadline_at':12345,'round_index':2},
+                      previous, AsyncMock(return_value=[]))
+        self.assertIn('design_fresh', previous)
+        self.assertEqual(len(previous), 31)
+        self.assertEqual(client.get_messages.await_args.args[0], fresh)
+
     def test_freshness_is_strict(self):
         now=datetime.now(timezone.utc)
         self.assertTrue(fresh_enough(now-timedelta(hours=24),24,now))

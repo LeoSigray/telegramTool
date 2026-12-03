@@ -440,7 +440,8 @@ def search_quality(search_id: int, user: dict = Depends(current_user)) -> dict:
 
 @router.post("/api/searches", dependencies=[Depends(require_search_flow)])
 def create_search(body: SearchIn, user: dict = Depends(current_user)) -> dict:
-    search_id = store.create_search(user["tg_id"], body.kind, body.model_dump(exclude={"kind"}), require_setup=True)
+    search_id = store.create_search(user["tg_id"], body.kind, body.model_dump(exclude={"kind"}),
+                                    require_setup=True, window_seconds=finder.SEARCH_WINDOW_SECONDS)
     if search_id is None:
         raise HTTPException(status_code=409, detail="Проверьте цель, описание ниши и готовность канала")
     return {"id": search_id}
@@ -451,7 +452,8 @@ def create_search_batch(body: SearchBatchIn, user: dict = Depends(current_user))
     if len({item.kind for item in body.searches}) != len(body.searches):
         raise HTTPException(422, "Типы поиска не должны повторяться")
     specs = [(item.kind, item.model_dump(exclude={"kind"})) for item in body.searches]
-    batch = store.create_search_batch(user["tg_id"], specs, require_setup=True)
+    batch = store.create_search_batch(user["tg_id"], specs, require_setup=True,
+                                       window_seconds=finder.SEARCH_WINDOW_SECONDS)
     if batch is None:
         raise HTTPException(status_code=409, detail="Проверьте цель, описание ниши и готовность канала")
     return {"id": batch}
@@ -462,7 +464,8 @@ def _search_batch(tg_id: int, batch: int, *, cancel: bool = False) -> dict:
     if rows is None:
         raise HTTPException(404, "Поиск не найден")
     return {"items": [{"kind": row["kind"], "status": row["status"], "count": len(row["items"]),
-                      "reason": "review_goal" if row["filters"].get("_policy", {}).get("blocked") else None} for row in rows]}
+                      "reason": "review_goal" if (not row["filters"].get("_window_seconds") and
+                                                   row["filters"].get("_policy", {}).get("blocked")) else None} for row in rows]}
 
 
 @router.get("/api/search-batches/{batch}", dependencies=[Depends(require_search_flow)])

@@ -24,11 +24,13 @@ class SearchSlicingTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(parser, 'IDLE_SEC', .01))
         store.init_store()
 
-    def enqueue(self, tg_id, *kinds):
+    def enqueue(self, tg_id, *kinds, window_seconds=None):
         store.upsert_user(tg_id, username=f'user{tg_id}', first_name='Test', last_name=None)
         store.set_channel_building(tg_id, f'topic {tg_id}', 'topic')
         store.set_channel_ready(tg_id, 'Description')
-        batch = store.create_search_batch(tg_id, [(kind, {'language': 'ru', 'keywords': ''}) for kind in kinds])
+        specs = [(kind, {'language': 'ru', 'keywords': ''}) for kind in kinds]
+        opts = {} if window_seconds is None else {'window_seconds': window_seconds}
+        batch = store.create_search_batch(tg_id, specs, **opts)
         assert batch is not None
         return batch
 
@@ -42,6 +44,66 @@ class SearchSlicingTest(unittest.IsolatedAsyncioTestCase):
         assert search is not None
         self.assertEqual(search['id'], search_id)
         return search
+
+    async def test_three_types_share_one_deadline_and_empty_or_failed_pass_requeues(self):
+        sid = self.enqueue(1, 'people', 'groups', 'channels', window_seconds=180 * 60)
+        self.now += 913  # Очередь до первого старта не тратит окно.
+        first = self.claim(sid)
+        deadline = self.now + 180 * 60
+        self.assertEqual(first['deadline_at'], deadline)
+        self.now += 34
+        groups = self.claim(sid + 1)
+        channels = self.claim(sid + 2)
+        self.assertEqual([groups['deadline_at'], channels['deadline_at']], [deadline, deadline])
+        group_card = {'url': 'https://t.me/one_chat', 'name': 'Чат'}
+
+        async def collect(_user, search, items):
+            if search['kind'] == 'groups':
+                items['one_chat'] = group_card
+            else:
+                raise TimeoutError('Тайм-аут внешнего источника, не всего окна')
+
+        with (patch.object(parser, '_find_sources', side_effect=collect),
+              patch.object(parser, 'find_people', new_callable=AsyncMock)):
+            for row in (first, groups, channels):
+                await parser._run_cancelable_search(row)
+        self.assertEqual([row['status'] for row in store.get_search_batch(1, sid)], ['queued'] * 3)
+        self.assertEqual(self.row(1, sid + 1)['items'], [group_card])
+        self.now += parser.PEOPLE_PASS_PAUSE_SEC + 1
+        resumed = self.claim(sid)
+        self.assertEqual(resumed['deadline_at'], deadline)
+        self.assertGreater(resumed['round_index'], 0)
+        store.recover_searches()
+        self.now = deadline
+        self.assertIsNone(store.claim_search())
+        store.finish_cooled_people_searches()
+        self.assertEqual([row['status'] for row in store.get_search_batch(1, sid)], ['done'] * 3)
+        self.assertEqual(self.row(1, sid + 1)['items'], [group_card])
+
+    async def test_running_round_is_stopped_at_deadline_without_removing_published_cards(self):
+        sid = self.enqueue(1, 'people', window_seconds=1)
+        running = self.claim(sid)
+        self.now = running['deadline_at'] - .01
+        card = {'username': 'already_published'}
+
+        async def collect(_user, _search, items):
+            items['already_published'] = card
+            store.publish_search_people(sid, [card])
+            await asyncio.Future()
+
+        with patch.object(parser, '_find_people_pass', side_effect=collect):
+            await asyncio.wait_for(parser._run_cancelable_search(running), 1)
+        self.assertEqual(self.row(1, sid)['status'], 'done')
+        self.assertEqual(self.row(1, sid)['items'], [card])
+        self.assertIsNone(store.claim_search())
+
+    async def test_manual_cancel_does_not_restart_window(self):
+        sid = self.enqueue(1, 'channels', window_seconds=180 * 60)
+        running = self.claim(sid)
+        self.assertEqual(store.get_search_batch(1, sid, cancel=True)[0]['status'], 'canceled')
+        self.now = running['deadline_at'] + 1
+        store.finish_cooled_people_searches()
+        self.assertEqual(self.row(1, sid)['status'], 'canceled')
 
     def test_existing_database_migrates_without_losing_queued_search(self):
         legacy_db = Path(store.DB_PATH).with_name('legacy.db')
