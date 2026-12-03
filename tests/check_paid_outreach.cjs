@@ -8,12 +8,15 @@ const people = [{id:0,search_id:1,name:'Первый'},{id:1,search_id:1,name:'�
 const html = fs.readFileSync(path.join(__dirname, '../api/miniapp.html'), 'utf8');
 const checkoutCode = html.slice(html.indexOf('async function openTopup('), html.indexOf('/* ── Чаты'));
 
-function checkoutFixture(terms, free = false) {
-  const state = {me:{search_flow:{free,balance:0}},tab:'collections'};
+const dismissCode = html.slice(html.indexOf('function dismissSheet()'), html.indexOf('$("scrim").addEventListener'));
+
+function checkoutFixture(terms, free = false, storage = new Map(), userId = 1) {
+  const state = {me:{user:{id:userId},search_flow:{free,balance:0}},tab:'collections'};
   const nodes = {sheetBody:{querySelectorAll:()=>[]},topupReturn:{},topupClose:{},paymentTerms:terms ? {} : null};
   const calls = [];
   let main, callback, status = 'pending', resumed = 0;
-  const app = vm.runInNewContext(checkoutCode + '\n({openTopup,pay})', {
+  const app = vm.runInNewContext(dismissCode + checkoutCode + '\n({openTopup,pay,dismissSheet})', {
+    localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     S:state, $:id=>nodes[id], esc:String, fmt:String, plural:()=>'', t:(s, vars={})=>s.replace(/\{(\w+)\}/g, (_,k)=>vars[k] ?? ''), STAR:'', STARS:[], MSG:[], ATTEMPTS:[],
     DEMO:false, ICON:{}, METHOD_ICON:{}, syncBack(){}, toast(){}, hap(){}, mainProgress(){},
     reportPaymentEvent(){}, openSheet:layer=>{state.layer=layer;}, closeSheet:()=>{state.layer=null;},
@@ -30,6 +33,7 @@ function checkoutFixture(terms, free = false) {
   });
   return {app,state,nodes,calls,main:()=>main,resumed:()=>resumed,
     open:()=>app.openTopup({minimum:2,resume:()=>{resumed++;state.layer='search-message';}}),
+    setReceipt:server=>{status=server;},
     complete:async (client,server)=>{status=server;callback(client);await new Promise(setImmediate);}};
 }
 
@@ -47,11 +51,48 @@ test('чекаут требует согласия и возвращает к ч
   assert.equal(f.calls[1].body.accepted_terms,terms);
   await f.complete('paid','pending');
   assert.equal(f.resumed(),0);
+  assert.equal(f.main().label,'Проверить оплату');
+  f.setReceipt('paid');
   await f.main().run();
-  await f.complete('paid','paid');
+  assert.equal(f.calls.filter(x=>x.route==='invoice').length,1);
   assert.equal(f.resumed(),1);
   assert.equal(f.state.me.search_flow.balance,5);
   assert.ok(f.calls.every(x=>!x.route.includes('search-outreach')));
+});
+
+test('ожидающий счёт закреплён за пользователем после повторного открытия приложения', async () => {
+  const terms = 'https://example.test/terms-v1', storage = new Map();
+  const first = checkoutFixture(terms, false, storage);
+  await first.open();
+  first.nodes.paymentTerms.onchange({target:{checked:true}});
+  await first.main().run();
+  await first.complete('pending','pending');
+  assert.match(first.nodes.sheetBody.innerHTML, /Повторно платить не нужно/);
+  first.nodes.topupReturn.onclick();
+  assert.equal(first.state.layer, 'search-message');
+  const other = checkoutFixture(terms, false, storage, 2);
+  await other.app.openTopup();
+  assert.notEqual(other.main().label, 'Проверить оплату');
+  const reopen = checkoutFixture(terms, false, storage);
+  await reopen.app.openTopup();
+  assert.equal(reopen.main().label, 'Проверить оплату');
+  await reopen.main().run();
+  assert.equal(reopen.calls.some(x=>x.route==='invoice'), false);
+  reopen.setReceipt('paid');
+  await reopen.main().run();
+  assert.equal(reopen.state.layer, null);
+  assert.equal(storage.size, 0);
+});
+
+test('отмена счёта позволяет начать новую покупку', async () => {
+  const f = checkoutFixture('https://example.test/terms-v1');
+  await f.open();
+  f.nodes.paymentTerms.onchange({target:{checked:true}});
+  await f.main().run();
+  await f.complete('cancelled','pending');
+  assert.match(f.main().label, /Оплатить/);
+  await f.main().run();
+  assert.equal(f.calls.filter(x=>x.route==='invoice').length,2);
 });
 
 test('без опубликованных условий выставить счёт нельзя', async () => {
