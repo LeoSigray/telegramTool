@@ -13,6 +13,7 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from time import time as _search_clock
 
 from data.db import DB_PATH
 
@@ -141,7 +142,9 @@ def init_store() -> None:
                 filters TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued',
                 items TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                ready_at REAL,
+                remaining_seconds REAL
             );
             CREATE INDEX IF NOT EXISTS ix_mini_searches_user ON mini_searches(tg_id, id DESC);
             CREATE INDEX IF NOT EXISTS ix_mini_searches_pending ON mini_searches(tg_id, id)
@@ -177,10 +180,13 @@ def init_store() -> None:
             );
         """)
         c.execute("BEGIN IMMEDIATE")
-        if "batch_id" not in {r["name"] for r in c.execute("PRAGMA table_info(mini_searches)")}:
-            c.execute("ALTER TABLE mini_searches ADD COLUMN batch_id INTEGER")
+        search_columns = {r["name"] for r in c.execute("PRAGMA table_info(mini_searches)")}
+        for column, sql_type in (("batch_id", "INTEGER"), ("ready_at", "REAL"), ("remaining_seconds", "REAL")):
+            if column not in search_columns:
+                c.execute(f"ALTER TABLE mini_searches ADD COLUMN {column} {sql_type}")
         c.execute("DROP INDEX IF EXISTS ix_mini_searches_active")
         c.execute("CREATE INDEX IF NOT EXISTS ix_mini_searches_batch ON mini_searches(tg_id,batch_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_mini_searches_ready ON mini_searches(ready_at,id) WHERE status='queued'")
         c.commit()
         have = {r["name"] for r in c.execute("PRAGMA table_info(mini_users)")}
         for col, kind in (("channel", "TEXT"), ("offer_text", "TEXT"), ("channel_status", "TEXT"),
@@ -517,9 +523,9 @@ def create_search(tg_id: int, kind: str, filters: dict, *, require_setup: bool =
             return None
         filters = {**filters, "brief": user["channel_brief"] or "", "goal": goal}
         return c.execute(
-            "INSERT INTO mini_searches (tg_id,kind,project,project_kind,filters,created_at) VALUES (?,?,?,?,?,?)",
+            "INSERT INTO mini_searches (tg_id,kind,project,project_kind,filters,created_at,ready_at) VALUES (?,?,?,?,?,?,?)",
             (tg_id, kind, user["channel"], user["channel_kind"] or "channel",
-             json.dumps(filters, ensure_ascii=False), _now()),
+             json.dumps(filters, ensure_ascii=False), _now(), _search_clock()),
         ).lastrowid
 
 
@@ -537,12 +543,12 @@ def create_search_batch(tg_id: int, specs: list[tuple[str, dict]], *, require_se
         goal = _search_goal(c, tg_id)
         if require_setup and not _has_search_setup(user, goal):
             return None
-        batch = None
+        batch, ready_at = None, _search_clock()
         for kind, filters in specs:
             config = {**filters, "brief": user["channel_brief"] or "", "budget_parts": len(specs), "goal": goal}
-            row = c.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,batch_id)"
-                            " VALUES (?,?,?,?,?,?,?)", (tg_id,kind,user["channel"],user["channel_kind"] or "channel",
-                                                       json.dumps(config,ensure_ascii=False),_now(),batch))
+            row = c.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,batch_id,ready_at)"
+                            " VALUES (?,?,?,?,?,?,?,?)", (tg_id,kind,user["channel"],user["channel_kind"] or "channel",
+                                                         json.dumps(config,ensure_ascii=False),_now(),batch,ready_at))
             if batch is None:
                 batch = row.lastrowid
                 c.execute("UPDATE mini_searches SET batch_id=? WHERE id=?", (batch,batch))
@@ -749,13 +755,43 @@ def claim_search(*, kinds: set[str] | None = None) -> dict | None:
     condition = f" AND kind IN ({','.join('?' for _ in kinds)})" if kinds is not None else ""
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT * FROM mini_searches WHERE status='queued'" + condition +
-                        " ORDER BY id LIMIT 1", tuple(kinds or ())).fetchone()
+        # FIFO по времени готовности. NULL — старые задачи до миграции.
+        row = c.execute("SELECT * FROM mini_searches WHERE status='queued' AND (ready_at IS NULL OR ready_at<=?)"
+                        " AND (remaining_seconds IS NULL OR remaining_seconds>0)" + condition +
+                        " ORDER BY ready_at,id LIMIT 1", (_search_clock(), *tuple(kinds or ()))).fetchone()
         if row is None:
             return None
         c.execute("UPDATE mini_searches SET status='running' WHERE id=?", (row["id"],))
-        c.execute("INSERT INTO mini_search_events(search_id,event,at) VALUES (?,'started',?)", (row["id"], _now()))
-        return _search_record(row)
+        first = c.execute("INSERT INTO mini_search_events(search_id,event,at) SELECT ?,'started',? WHERE NOT EXISTS"
+                          " (SELECT 1 FROM mini_search_events WHERE search_id=? AND event='started')",
+                          (row["id"], _now(), row["id"])).rowcount
+        if not first and row["kind"] == "people":
+            c.execute("INSERT INTO mini_search_events(search_id,event,at) VALUES (?,'resumed',?)", (row["id"], _now()))
+        return {**_search_record(row), "status": "running"}
+
+
+def requeue_people_search(search_id: int, remaining_seconds: float, *, pause: float) -> None:
+    # Паузу списываем один раз; ожидание за другими задачами бюджет не расходует.
+    delay = min(pause, remaining_seconds)
+    with _conn() as c:
+        ready_at = _search_clock() + delay
+        updated = c.execute("UPDATE mini_searches SET status='queued',ready_at=?,remaining_seconds=?"
+                            " WHERE id=? AND kind='people' AND status='running'",
+                            (ready_at, remaining_seconds - delay, search_id)).rowcount
+        if updated:
+            c.execute("INSERT INTO mini_search_events VALUES (?,'paused',?,?)", (search_id, _now(),
+                      json.dumps({"ready_at": ready_at, "remaining_seconds": remaining_seconds - delay})))
+
+
+def finish_cooled_people_searches() -> None:
+    # Для завершения уже отработавшего поиска аккаунт не нужен.
+    with _conn() as c:
+        rows = c.execute("UPDATE mini_searches SET status='done' WHERE status='queued' AND kind='people'"
+                         " AND remaining_seconds=0 AND ready_at<=? RETURNING id", (_search_clock(),)).fetchall()
+        if rows:
+            at = _now()
+            c.executemany("INSERT INTO mini_search_events VALUES (?,'finished',?,'{\"failed\":false}')",
+                          [(row['id'], at) for row in rows])
 
 
 def _record_publication(c, row, items):

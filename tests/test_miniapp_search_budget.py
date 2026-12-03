@@ -70,11 +70,15 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
         web.assert_not_called()
         self.assertEqual(client.await_args.args[0].q, 'вакансии iOS')
 
-    async def test_empty_people_pass_waits_for_external_timeout(self):
+    async def test_active_people_pass_keeps_items_on_external_timeout(self):
         search = {'id': 8, 'tg_id': 1, 'kind': 'people', 'project': 'тема',
-                  'project_kind': 'topic', 'filters': {}, 'items': []}
+                  'project_kind': 'topic', 'filters': {}, 'items': [{'username': 'saved_user'}]}
+
+        async def running_pass(*args, **kwargs):
+            await asyncio.Future()
+
         with patch.object(parser, '_search_minutes', return_value=.0005), \
-                patch.object(parser, 'find_people', new_callable=AsyncMock) as find, \
+                patch.object(parser, 'find_people', side_effect=running_pass) as find, \
                 patch.object(store, 'finish_search') as finish:
             job = asyncio.create_task(parser._run_search(search))
             await asyncio.sleep(0)
@@ -82,12 +86,17 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
             finish.assert_not_called()
             await job
             find.assert_awaited_once()
-            finish.assert_called_once_with(8, [])
+            finish.assert_called_once_with(8, search['items'])
 
-    async def test_people_sleep_is_cancelable_and_does_not_finish_as_done(self):
+    async def test_stopping_active_people_pass_requeues_without_finishing(self):
         search = {'id': 9, 'tg_id': 1, 'kind': 'people', 'project': 'тема',
                   'project_kind': 'topic', 'filters': {}, 'items': []}
-        with patch.object(parser, 'find_people', new_callable=AsyncMock) as find, \
+
+        async def running_pass(*args, **kwargs):
+            await asyncio.Future()
+
+        with patch.object(parser, 'find_people', side_effect=running_pass) as find, \
+                patch.object(store, 'requeue_people_search') as requeue, \
                 patch.object(store, 'finish_search') as finish:
             job = asyncio.create_task(parser._run_search(search))
             await asyncio.sleep(0)
@@ -95,6 +104,10 @@ class SearchBudgetTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await job
             find.assert_awaited_once()
+            requeue.assert_called_once()
+            self.assertEqual(requeue.call_args.args[0], 9)
+            self.assertLess(requeue.call_args.args[1], parser.SEARCH_MINUTES * 60)
+            self.assertEqual(requeue.call_args.kwargs, {'pause': 0})
             finish.assert_not_called()
 
     def test_radar_collects_more_than_five_unique_people(self):

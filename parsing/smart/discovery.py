@@ -640,6 +640,37 @@ async def saved_seed_queue(client, state, params, log):
     return queue
 
 
+async def qualify_indexed_sources(client, source_ids, state, profile, params, store, lex, log):
+    """Индекс подсказывает порядок, но не подтверждает доступ и тематику."""
+    # Отдельный счётчик: быстрый проход не расходует раунды и лимит отбора живого поиска.
+    fast = DiscoveryState(state.pool.exclude | set(state.pool.items), state.own_ent, state.pool.geo_terms)
+    fast.own_names = state.own_names
+    report = []
+    try:
+        async with asyncio.timeout(12):
+            for sid in source_ids[:3]:
+                src = store.get_source(sid)
+                if (src is None or sid in fast.pool.exclude or not src.username
+                        or src.username.lower() in fast.own_names):
+                    continue
+                ent = await _safe(lambda: client.get_entity(src.username), params, log, src.label())
+                found = source_from_entity(ent)
+                if found is not None and found.chat_id == sid and found.username:
+                    fast.pool.add(ent, "полнотекстовый каталог")
+            passed = await _qualify(client, list(fast.pool.items), fast.pool, profile, params, store, lex,
+                                    log, report, {"checked": 0}, fast)
+    except _Flood:
+        state.stop = True
+        return []
+    except TimeoutError:
+        log.info("источники", "быстрый проход не уложился в отведённое время")
+        return []
+    if fast.stop:
+        state.stop = True
+    passed.sort(key=lambda row: -row[2].y_est)
+    return [(src, entity) for src, entity, _ in passed if src.username]
+
+
 def _save_hit(store, ch, m, direct: set) -> bool:
     """Сохранить автора найденного сообщения как кандидата. True — если это новый человек.
 

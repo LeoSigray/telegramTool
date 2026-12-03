@@ -217,6 +217,8 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             pass
 
     state_ref: dict = {}
+    index_task: asyncio.Task | None = None
+    audience_task: asyncio.Task | None = None
     deadline = None
     if params.max_minutes and params.max_minutes > 0 and not params.offline:
         def _on_deadline() -> None:
@@ -317,7 +319,7 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
         #    Собирается она долго — на живом канале это 29 с на 546 авторов комментариев, —
         #    но до первых прочитанных чатов не нужна никому. Поэтому пусть считается
         #    параллельно с поиском источников, а дождёмся её перед первым подсчётом людей.
-        audience_task = asyncio.ensure_future(load_audience(client, params, store, log))
+        audience_task = asyncio.create_task(load_audience(client, params, store, log))
         audience: set = set()
         client_group = None
 
@@ -368,6 +370,14 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             from .harvest import harvest
             # для локальной ниши чаты обязаны упоминать место: город в названии или описании
             geo_terms = ([profile.geo] + list(profile.geo_terms)) if getattr(profile, "geo", "") else None
+            if params.radar_continuous and os.getenv("MINIAPP_CATALOG_FAST_START", "").lower() in {"1", "true", "yes"}:
+                from .catalog_index import lookup_source_ids
+                # База даёт только подсказки. Своя read-only сессия SQLite не держит
+                # основной цикл событий и не забирает Telegram-аккаунт.
+                phrases = tuple(dict.fromkeys((*params.radar_keywords, *profile.search_queries,
+                                               *profile.topic_terms, *build_queries(profile, params))))
+                index_task = asyncio.create_task(asyncio.to_thread(
+                    lookup_source_ids, params.db_path, phrases, now - timedelta(days=params.days), limit=8))
             state = await start_discovery(client, params, own_ids, log, geo_terms)
             state_ref["state"] = state
             if params.reset_seeds:
@@ -474,13 +484,59 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
             log.step(f"Раунд {state.round}: новых чатов в очереди", len(q))
             return True
 
+        async def read_index_wave() -> bool:
+            nonlocal index_task
+            if state is not None and index_task is not None and index_task.done() and not (state.stop or stop["v"]):
+                from .discovery import qualify_indexed_sources
+                from .harvest import harvest
+
+                lookup, index_task = index_task, None
+                try:
+                    ids = lookup.result()
+                except Exception:  # noqa: BLE001 — сбой индекса не лишает пользователя живого поиска
+                    ids = []
+                    log.warn("источники", "индекс недоступен, продолжаем обычный поиск")
+                if not ids:
+                    return False
+                cached_wave = await qualify_indexed_sources(client, ids, state, profile, params, store, lex, log)
+                if state.stop or stop["v"]:
+                    return False
+                # Один короткий проход тем же аккаунтом. Сбой или долгий ответ не
+                # должны отнять у живого поиска весь бюджет; готовое не теряем.
+                before = len(read)
+                try:
+                    async with asyncio.timeout(20):
+                        for src, ent in cached_wave:
+                            if stop["v"]:
+                                break
+                            seen = await harvest(client, [(src, ent)], params, store, log, terms)
+                            if src.chat_id not in seen:
+                                break
+                            src.status, src.reason = "selected", "прочитан (полнотекстовый каталог)"
+                            store.save_decision(params.cache_identity, src)
+                            state.pool.items[src.chat_id] = (src, ent)
+                            state.pool.seen_usernames.add(src.username.lower())
+                            read.append(src)
+                            report.append(src)
+                except TimeoutError:
+                    log.info("источники", "лимит чтения быстрой порции, продолжаем живой поиск")
+                if len(read) > before:
+                    log.info("источники", f"индекс: прочитано {len(read) - before} источников")
+                    return True
+            return False
+
         async def read_next_wave() -> bool:
             nonlocal pos
             if params.offline or params.finish or stop["v"]:
                 return False
+            if await read_index_wave():
+                return True
             while pos >= len(queue):
                 if not await new_round():
                     return False
+                # Индекс не ждём, но подбираем его готовый ответ между пустыми раундами.
+                if pos >= len(queue) and await read_index_wave():
+                    return True
             batch = queue[pos:pos + max(1, params.wave)]
             pos += len(batch)
             await harvest(client, batch, params, store, log, terms)
@@ -753,6 +809,13 @@ async def run_smart_parse(params: Params, client=None, echo: bool = True, *, on_
     finally:
         if deadline is not None:
             deadline.cancel()
+        # Не выпускаем аккаунт и SQLite раньше задач, использующих их в фоне.
+        pending = [task for task in (index_task, audience_task) if task is not None]
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         if sigint_installed:
             try:
                 loop.remove_signal_handler(signal.SIGINT)

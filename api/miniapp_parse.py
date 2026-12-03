@@ -50,6 +50,7 @@ PREWARM = int(os.getenv("MINIAPP_PREWARM", "2") or 2)
 PREWARM_RETRY_SEC = float(os.getenv("MINIAPP_PREWARM_RETRY", "900") or 900)
 ACCOUNT_TRIES = 3               # сколько аккаунтов пробовать, если поиск прервал лимит Telegram
 IDLE_SEC = 3.0
+PEOPLE_PASS_PAUSE_SEC = 90
 # По одному заданию на тип — два поиска людей не пишут один профиль одновременно.
 _SEARCH_KINDS = {"people", "groups", "channels"}
 _busy_clients: set[str] = set()
@@ -246,7 +247,7 @@ async def find_people(user: dict, need: int, *, search: dict | None = None, item
                 params.profile_scope = str(tg) if params.goal else ""
                 parts = (params.brief, filters["brief"], filters["keywords"])
                 params.brief = "\n".join(part for part in dict.fromkeys(parts) if part)
-                params.max_minutes = _search_minutes(search)
+                params.max_minutes = _people_remaining_seconds(search) / 60
                 params.days = _people_read_days(filters)
                 params.prioritize_saved_sources = True
                 params.discovery_first = filters.get("_policy", {}).get("name") == "expanded"
@@ -407,6 +408,37 @@ def _search_minutes(search: dict) -> float:
     return SEARCH_MINUTES / search["filters"].get("budget_parts", 1)
 
 
+def _people_remaining_seconds(search: dict) -> float:
+    remaining = search.get("remaining_seconds")
+    return _search_minutes(search) * 60 if remaining is None else remaining
+
+
+async def _run_people_slice(user: dict, search: dict, items: dict) -> None:
+    search_id = search["id"]
+    remaining = _people_remaining_seconds(search)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    try:
+        async with asyncio.timeout(remaining):
+            try:
+                await find_people(user, MAX_BATCH, search=search, items=items)
+            except ChannelProfileUnavailable:
+                brief = search["filters"]["brief"].strip()
+                if user["channel_kind"] != "channel" or not brief:
+                    raise
+                log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search_id)
+                await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
+                                  search=search, items=items)
+    except asyncio.CancelledError:
+        # При остановке воркера сохраняем остаток; отменённую пользователем строку UPDATE не тронет.
+        store.requeue_people_search(search_id, max(0, remaining - (loop.time() - start)), pause=0)
+        raise
+    else:
+        # Передаём ход после полного прохода, а не посреди проверки кандидатов.
+        log.info("[miniapp-parse] поиск %s: проход закончен, сохранено %s; в очередь", search_id, len(items))
+        store.requeue_people_search(search_id, max(0, remaining - (loop.time() - start)), pause=PEOPLE_PASS_PAUSE_SEC)
+
+
 async def _run_search(search: dict) -> None:
     # После восстановления продолжаем тот же список: ключи и отзывы не исчезают.
     items = {}
@@ -417,31 +449,18 @@ async def _run_search(search: dict) -> None:
             items[key.casefold()] = item
     user = {"tg_id": search["tg_id"], "channel": search["project"], "channel_kind": search["project_kind"]}
     try:
+        if search["kind"] == "people":
+            await _run_people_slice(user, search, items)
+            return
         async with asyncio.timeout(_search_minutes(search) * 60):
-            if search["kind"] != "people":
-                stats = await _find_sources(user, search, items)
-                if search["kind"] == "groups" and isinstance(stats, dict):
-                    store.finish_search(search["id"], list(items.values()), stats=stats)
-                else:
-                    store.finish_search(search["id"], list(items.values()))
-                return
-            # Каждый проход ограничен по запросам. Пустой проход не завершает задачу:
-            # ждём новые сообщения и обновлённые источники, не крутим сеть без пауз.
-            while True:
-                try:
-                    await find_people(user, MAX_BATCH, search=search, items=items)
-                except ChannelProfileUnavailable:
-                    brief = search["filters"]["brief"].strip()
-                    if user["channel_kind"] != "channel" or not brief:
-                        raise
-                    log.info("[miniapp-parse] поиск %s: используем описание канала для профиля ниши", search["id"])
-                    await find_people({**user, "channel_kind": "topic", "channel": brief}, MAX_BATCH,
-                                      search=search, items=items)
-                log.info("[miniapp-parse] поиск %s: проход закончен, сохранено %s; ждём перед продолжением", search["id"], len(items))
-                await asyncio.sleep(90)
+            stats = await _find_sources(user, search, items)
+            if search["kind"] == "groups" and isinstance(stats, dict):
+                store.finish_search(search["id"], list(items.values()), stats=stats)
+            else:
+                store.finish_search(search["id"], list(items.values()))
     except TimeoutError:
-        log.warning("[miniapp-parse] поиск %s (%s): лимит %g мин, сохранено %s",
-                    search["id"], search["kind"], _search_minutes(search), len(items))
+        log.warning("[miniapp-parse] поиск %s (%s): бюджет исчерпан, сохранено %s",
+                    search["id"], search["kind"], len(items))
         store.finish_search(search["id"], list(items.values()))
     except asyncio.CancelledError:
         raise
@@ -509,6 +528,7 @@ async def _run_parallel_searches() -> None:
                     if error is not None:
                         log.error("[miniapp-parse] сбой задачи %s", search["id"], exc_info=error)
                         store.finish_search(search["id"], None)
+                store.finish_cooled_people_searches()
                 free_kinds = _SEARCH_KINDS - {search["kind"] for search in active.values()}
                 # За один проход не запускаем больше заданий, чем свободных аккаунтов.
                 for _ in range(min(len(free_kinds), len(_available_clients(set())))):

@@ -31,6 +31,7 @@ data/daily_usage.json
 data/smart_parser.db
 data/smart_parser.db-shm
 data/smart_parser.db-wal
+data/smart_parser.db.source-fts-v*
 data/smart_profiles/
 data/smart_leads/
 
