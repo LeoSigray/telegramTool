@@ -337,6 +337,32 @@ textarea:focus{border-color:var(--blue)}
 .search-action:active:not(:disabled)>span{background:var(--line);color:var(--ink)}
 @media (hover:hover){.search-action:hover:not(:disabled)>span{background:var(--line);color:var(--ink)}}
 .search-action:disabled{opacity:.5;cursor:default}
+.attempt-profile{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:4px 10px;padding:12px 14px;margin-bottom:20px}
+.attempt-profile-balance{display:grid;gap:3px;min-width:0}
+.attempt-profile-balance span,.attempt-profile p{color:var(--ink2);font-size:13px}
+.attempt-profile-balance b{font-size:18px;overflow-wrap:anywhere}
+.attempt-profile p{grid-column:1/-1;margin:0}
+.attempt-shop{display:grid;gap:10px}
+.attempt-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.attempt-head h2{margin:0;font-size:23px;line-height:1.2;overflow-wrap:anywhere}
+#topupClose>span{width:30px;justify-content:center;padding:0;font-size:21px}
+.attempt-note,.attempt-unavailable{font-size:13px;line-height:1.4;color:var(--ink2);margin:0}
+.attempt-balance{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:9px 12px;border-radius:10px;background:var(--muted-bg);font-size:14px}
+.attempt-balance span{color:var(--ink2)}
+.attempt-options{display:grid;gap:6px}
+.attempt-option{display:grid;grid-template-columns:16px minmax(0,1fr) max-content;align-items:center;gap:9px;width:100%;min-height:52px;padding:8px 11px;background:var(--card);border:1px solid var(--line);border-radius:11px;color:var(--ink);font:inherit;font-size:14px;text-align:start;cursor:pointer}
+.attempt-option[aria-pressed="true"]{border-color:var(--blue-ink);background:var(--blue-soft)}
+.attempt-option:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.attempt-radio{width:15px;height:15px;border:1px solid var(--ink2);border-radius:50%}
+.attempt-option[aria-pressed="true"] .attempt-radio{border:4px solid var(--blue-ink)}
+.attempt-name{display:grid;gap:2px;overflow-wrap:anywhere}
+.attempt-name small{font-size:12px;color:var(--ink2)}
+.attempt-cost{display:flex;align-items:center;gap:4px;white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}
+.attempt-cost svg{width:16px;height:16px;display:block}
+.attempt-star-name{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.attempt-agree{display:flex;align-items:center;min-height:44px;gap:9px;font-size:14px;color:var(--ink2)}
+.attempt-agree input{width:18px;height:18px;margin:0;accent-color:var(--blue)}
+.attempt-agree a{color:var(--blue-ink)}
 .search-heading .search-export{margin-inline-start:auto}
 .search-result-types{display:flex;gap:6px}
 .search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
@@ -776,6 +802,19 @@ const EN = {
 "Оплачено": "Paid",
 "Не прошла": "Failed",
 "Платежей пока нет": "No payments yet",
+"Баланс попыток": "Attempt balance",
+"Купить попытки": "Buy attempts",
+"Одна попытка — одно сообщение одному получателю.": "One attempt sends one message to one recipient.",
+"На балансе": "Available",
+"Пакеты попыток": "Attempt packs",
+"Оплата через Telegram Stars": "Pay with Telegram Stars",
+"Принимаю": "I agree to the",
+"условия покупки": "purchase terms",
+"Сейчас отправки бесплатны": "Sending is currently free",
+"Сейчас отправки бесплатны. Покупка не нужна.": "Sending is currently free. No purchase needed.",
+"Покупка пока недоступна.": "Purchases aren’t available right now.",
+"Оплатить {n} Stars": "Pay {n} Stars",
+"Оплачено! Попытки уже на балансе": "Paid! Attempts have been added to your balance",
 "Тема": "Theme",
 "Тема оформления": "Theme",
 "Авто": "Auto",
@@ -887,6 +926,7 @@ function plural(n, forms) {
   return f[2];
 }
 const MSG = {ru: ["сообщение", "сообщения", "сообщений"], en: ["message", "messages"]};
+const ATTEMPTS = {ru: ["попытка", "попытки", "попыток"], en: ["attempt", "attempts"]};
 const fmt = (n) => Number(n || 0).toLocaleString(LOC());
 function when(iso) {
   if (!iso) return "";
@@ -1361,7 +1401,6 @@ function renderChannel() {
 
 /* ── Пополнение ──────────────────────────────────────────────────── */
 async function openTopup({minimum = 0, resume, active} = {}) {
-  if (S.me?.search_flow?.free) return;
   let catalog;
   try {
     catalog = await api("packs");
@@ -1381,9 +1420,10 @@ function renderTopup() {
   const T = S.topup, P = S.packs;
   const pack = P.packs.find((p) => p.id === T.pack);
   const body = $("sheetBody");
+  if (S.me.search_flow) { renderAttemptTopup(body, T, P, pack); return; }
   const scroll = body.scrollTop;
   const methods = [
-    ...(S.me.search_flow ? [] : [{id: "rub", title: "Оплата в рублях", available: P.rub_available ?? DEMO, hint: "СБП, карта, SberPay и T-Pay"}]),
+    {id: "rub", title: "Оплата в рублях", available: P.rub_available ?? DEMO, hint: "СБП, карта, SberPay и T-Pay"},
     ...P.methods,
   ];
   body.innerHTML = `<h2 style="margin-top:12px">${t("Пополнить")}</h2>
@@ -1394,9 +1434,7 @@ function renderTopup() {
     <div class="card payment-options" style="padding:0 16px">${methods.map((m) => `<button type="button" class="method ${m.available ? "" : "off"}" data-method="${esc(m.id)}" data-available="${m.available ? 1 : 0}" aria-pressed="${m.id === T.method}">
       <span class="l"><span class="ic">${METHOD_ICON[m.id] || ICON.card}</span><span class="copy">${esc(t(m.title))}${m.hint ? `<small>${esc(t(m.hint))}</small>` : ""}</span></span>
       ${m.available ? `<span class="radio ${m.id === T.method ? "on" : ""}" aria-hidden="true">${m.id === T.method ? ICON.check : ""}</span>` : `<span class="pill mut">${t("Скоро")}</span>`}</button>`).join("")}</div>
-    ${S.me.search_flow ? (P.terms_url
-      ? `<label class="note" style="display:flex;align-items:center;gap:8px;min-height:44px"><input type="checkbox" id="paymentTerms" ${T.termsAccepted ? "checked" : ""}> <span>Принимаю <a href="${esc(P.terms_url)}" target="_blank" rel="noopener noreferrer">условия покупки</a></span></label>`
-      : '<p class="note">Покупка пока недоступна.</p>') : ""}
+
     ${T.resume ? '<button class="btn soft" id="topupReturn" type="button">Вернуться к сообщению</button>' : ""}`;
   if (T.resume) $("topupReturn").onclick = () => { mainProgress(false); T.resume(); };
   body.scrollTop = scroll;
@@ -1447,10 +1485,41 @@ function renderTopup() {
     const caption = T.method === "crypto"
       ? t("Оплатить {n} USDT", {n: usdt(pack.usdt)})
       : t("Оплатить {n} {w}", {n: fmt(pack.stars), w: plural(pack.stars, STARS)});
-    const syncPay = () => setMain(caption, pay, {enabled: !T.paying && (!S.me.search_flow || !!(P.terms_url && T.termsAccepted))});
-    if ($("paymentTerms")) $("paymentTerms").onchange = e => { T.termsAccepted = e.target.checked; syncPay(); };
-    syncPay();
+    setMain(caption, pay, {enabled: !T.paying});
   }
+  syncBack();
+}
+function renderAttemptTopup(body, T, P, pack) {
+  const free = S.me.search_flow.free;
+  const canPay = !free && !!P.terms_url;
+  const balance = S.me.search_flow.balance;
+  const scroll = body.scrollTop;
+  body.innerHTML = `<section class="attempt-shop" aria-labelledby="attemptShopTitle">
+    <header class="attempt-head"><h2 id="attemptShopTitle">${t("Купить попытки")}</h2>
+      <button class="search-action" id="topupClose" type="button" aria-label="${t("Закрыть")}"><span aria-hidden="true">×</span></button></header>
+    <p class="attempt-note">${t("Одна попытка — одно сообщение одному получателю.")}</p>
+    <div class="attempt-balance"><span>${t("На балансе")}</span><b>${fmt(balance)} ${plural(balance, ATTEMPTS)}</b></div>
+    <div class="attempt-options" role="group" aria-label="${t("Пакеты попыток")}">${P.packs.map(p => `<button type="button" class="attempt-option" data-pack="${esc(p.id)}" aria-pressed="${p.id === T.pack}" ${T.paying ? "disabled" : ""}>
+      <span class="attempt-radio" aria-hidden="true"></span><span class="attempt-name"><b>${fmt(p.messages)} ${plural(p.messages, ATTEMPTS)}</b>${p.badge ? `<small>${esc(t(p.badge))}</small>` : ""}</span>
+      <span class="attempt-cost">${fmt(p.stars)} <span aria-hidden="true">${STAR}</span><span class="attempt-star-name"> Stars</span></span></button>`).join("")}</div>
+    <p class="attempt-note">${t("Оплата через Telegram Stars")}</p>
+    ${canPay ? `<label class="attempt-agree"><input type="checkbox" id="paymentTerms" ${T.termsAccepted ? "checked" : ""} ${T.paying ? "disabled" : ""}>
+      <span>${t("Принимаю")} <a href="${esc(P.terms_url)}" target="_blank" rel="noopener noreferrer">${t("условия покупки")}</a></span></label>`
+      : `<p class="attempt-unavailable" role="status">${t(free ? "Сейчас отправки бесплатны. Покупка не нужна." : "Покупка пока недоступна.")}</p>`}
+    </section>`;
+  body.scrollTop = scroll;
+  $("topupClose").onclick = () => { if (T.resume) { mainProgress(false); T.resume(); } else closeSheet(); };
+  body.querySelectorAll("[data-pack]").forEach(el => el.onclick = () => {
+    if (T.paying) return;
+    T.pack = el.dataset.pack;
+    hap("select");
+    renderTopup();
+    [...body.querySelectorAll("[data-pack]")].find(b => b.dataset.pack === T.pack)?.focus({preventScroll:true});
+  });
+  const syncPay = () => setMain(canPay ? t("Оплатить {n} Stars", {n:fmt(pack.stars)}) : t("Купить попытки"), pay,
+    {enabled: canPay && !!T.termsAccepted && !T.paying});
+  if (canPay && $("paymentTerms")) $("paymentTerms").onchange = e => { T.termsAccepted = e.target.checked; syncPay(); };
+  syncPay();
   syncBack();
 }
 const usdt = (n) => Number(n || 0).toLocaleString(LOC(), {minimumFractionDigits: 2, maximumFractionDigits: 3});
@@ -1522,7 +1591,7 @@ async function pay() {
   const T = S.topup;
   const active = () => S.topup === T && S.layer === "topup";
   const terms = S.me.search_flow ? S.packs.terms_url : null;
-  if (!active() || T.paying || (S.me.search_flow && !(terms && T.termsAccepted))) return;
+  if (!active() || T.paying || (S.me.search_flow && (S.me.search_flow.free || !(terms && T.termsAccepted)))) return;
   T.paying = true;
   mainProgress(true);
   const finish = () => {
@@ -1547,7 +1616,7 @@ async function pay() {
             if (S.me === previous && S.me?.search_flow && Number.isSafeInteger(receipt.search_balance))
               S.me.search_flow.balance = receipt.search_balance;
             hap("success");
-            toast(t("Оплачено! Сообщения уже на балансе"));
+            toast(t(S.me?.search_flow ? "Оплачено! Попытки уже на балансе" : "Оплачено! Сообщения уже на балансе"));
             if (active()) {
               mainProgress(false);
               if (T.resume) T.resume();
@@ -2056,7 +2125,11 @@ async function renderProfile() {
   const pref = themePref();
   $("profileBody").innerHTML = `
     <div class="me"><span class="ava">${photo}</span><div><div class="name" style="font-size:20px">${esc(name)}</div>${me.user.username ? `<div class="sub">@${esc(me.user.username)}</div>` : ""}</div></div>
-    ${free ? "" : `<div class="card bal"><div class="k">${t("Баланс")}</div><div class="v"><b>${fmt(me.search_flow?.balance ?? me.balance)}</b><span>${plural(me.search_flow?.balance ?? me.balance, MSG)}</span></div>
+    ${me.search_flow ? `<section class="card attempt-profile" aria-label="${t("Баланс попыток")}">
+      <div class="attempt-profile-balance"><span>${t("Баланс попыток")}</span><b>${fmt(me.search_flow.balance)} ${plural(me.search_flow.balance, ATTEMPTS)}</b></div>
+      <button class="search-action" id="profTopup" type="button"><span>${t("Купить попытки")}</span></button>
+      ${free ? `<p>${t("Сейчас отправки бесплатны")}</p>` : ""}</section>`
+    : `<div class="card bal"><div class="k">${t("Баланс")}</div><div class="v"><b>${fmt(me.balance)}</b><span>${plural(me.balance, MSG)}</span></div>
       <button class="btn primary" id="profTopup" type="button" style="margin-top:16px">${t("Пополнить")}</button></div>`}
     <h2 class="sec">${t("Продвигаем")}</h2>
     <div class="card" style="padding:0 18px;margin-bottom:24px">${me.channel && me.channel.status === "ready"
@@ -2075,7 +2148,7 @@ async function renderProfile() {
       `<button type="button" role="radio" aria-checked="${LANG === id}" data-lang-pref="${id}" class="${LANG === id ? "on" : ""}">${label}</button>`).join("")}</div></div>
     ${me.operator ? `<button class="card link-row" id="profOps" type="button"><span style="display:flex;align-items:center;gap:12px"><span style="color:var(--blue);display:flex">${ICON.inbox}</span>Обращения клиентов${me.ops_unread ? `<span class="cnt">${me.ops_unread}</span>` : ""}</span><span style="color:var(--ink3);display:flex">${ICON.chev}</span></button>` : ""}
     <button class="card link-row" id="profSupport" type="button"><span style="display:flex;align-items:center;gap:12px"><span style="color:var(--blue);display:flex">${ICON.help}</span>${t("Поддержка")}${me.support_unread ? '<span class="dot"></span>' : ""}</span><span style="color:var(--ink3);display:flex">${ICON.chev}</span></button>`;
-  if ($("profTopup")) $("profTopup").onclick = () => openTopup();
+  if ($("profTopup")) $("profTopup").onclick = () => openTopup({active: () => S.tab === "profile" && !S.layer});
   $("profileBody").querySelectorAll("[data-lang-pref]").forEach((b) => b.onclick = () => { hap("select"); changeLang(b.dataset.langPref); });
   $("profChannel").onclick = () => me.search_flow ? SearchFlow.openProject("profile") :
     openChannel(me.channel && me.channel.status === "ready" ? "change" : undefined);

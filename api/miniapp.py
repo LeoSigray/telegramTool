@@ -138,7 +138,8 @@ def page() -> FileResponse:
 # Шрифт Inter лежит рядом с приложением: свой шрифт одинаково рисует цифры на любом устройстве.
 _STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 _STATIC_FILES = {"inter-cyrillic.woff2": "font/woff2", "inter-latin.woff2": "font/woff2",
-                 "miniapp-search.js": "application/javascript"}
+                 "miniapp-search.js": "application/javascript",
+                 "attempt-terms-v1.html": "text/html"}
 
 
 @router.get("/static/{name}", include_in_schema=False)
@@ -1114,6 +1115,11 @@ async def _handle_update(update: dict) -> None:
                          "Не сообщайте его другим людям.")
         return
     command = (msg.get("text") or "").strip().split(maxsplit=1)
+    if (command and command[0].lower().split("@", 1)[0] == "/terms"
+            and (msg.get("chat") or {}).get("type") == "private" and (msg.get("from") or {}).get("id") == chat_id):
+        terms = _outreach_terms_url()
+        await bot.send(chat_id, f"Условия покупки попыток: {terms}" if terms else "Условия покупки пока не опубликованы.")
+        return
     if (command and command[0].lower().split("@", 1)[0] == "/paysupport"
             and (msg.get("chat") or {}).get("type") == "private" and (msg.get("from") or {}).get("id") == chat_id):
         await bot.send(chat_id, "По оплате и возвратам напишите в поддержку сервиса. Не отправляйте пароли или платёжные данные.",

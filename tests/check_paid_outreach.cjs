@@ -8,13 +8,13 @@ const people = [{id:0,search_id:1,name:'Первый'},{id:1,search_id:1,name:'�
 const html = fs.readFileSync(path.join(__dirname, '../api/miniapp.html'), 'utf8');
 const checkoutCode = html.slice(html.indexOf('async function openTopup('), html.indexOf('/* ── Чаты'));
 
-function checkoutFixture(terms) {
-  const state = {me:{search_flow:{free:false,balance:0}},tab:'collections'};
-  const nodes = {sheetBody:{querySelectorAll:()=>[]},topupReturn:{},paymentTerms:terms ? {} : null};
+function checkoutFixture(terms, free = false) {
+  const state = {me:{search_flow:{free,balance:0}},tab:'collections'};
+  const nodes = {sheetBody:{querySelectorAll:()=>[]},topupReturn:{},topupClose:{},paymentTerms:terms ? {} : null};
   const calls = [];
   let main, callback, status = 'pending', resumed = 0;
   const app = vm.runInNewContext(checkoutCode + '\n({openTopup,pay})', {
-    S:state, $:id=>nodes[id], esc:String, fmt:String, plural:()=>'', t:s=>s, STAR:'', STARS:[], MSG:[],
+    S:state, $:id=>nodes[id], esc:String, fmt:String, plural:()=>'', t:(s, vars={})=>s.replace(/\{(\w+)\}/g, (_,k)=>vars[k] ?? ''), STAR:'', STARS:[], MSG:[], ATTEMPTS:[],
     DEMO:false, ICON:{}, METHOD_ICON:{}, syncBack(){}, toast(){}, hap(){}, mainProgress(){},
     reportPaymentEvent(){}, openSheet:layer=>{state.layer=layer;}, closeSheet:()=>{state.layer=null;},
     setMain:(label, run, opts)=>{main={label,run,opts};}, refreshMe:async()=>{}, setTimeout:fn=>fn(),
@@ -60,6 +60,33 @@ test('без опубликованных условий выставить сч
   assert.equal(f.main().opts.enabled,false);
   await f.app.pay();
   assert.deepEqual(f.calls.map(x=>x.route),['packs']);
+});
+
+test('в профиле можно сравнить пакеты даже до включения покупки', async () => {
+  const f = checkoutFixture('https://example.test/terms-v1', true);
+  await f.app.openTopup();
+  const html = f.nodes.sheetBody.innerHTML;
+  assert.match(html, /Купить попытки/);
+  assert.match(html, /одно сообщение одному получателю/);
+  assert.match(html, /data-pack="p100"/);
+  assert.match(html, /data-pack="small"/);
+  assert.match(html, /Telegram Stars/);
+  assert.match(html, /Сейчас отправки бесплатны/);
+  assert.equal(f.main().opts.enabled, false);
+  await f.app.pay();
+  assert.deepEqual(f.calls.map(x=>x.route), ['packs']);
+});
+
+test('в оплаченном режиме покупки из профиля показывают цену выбранного пакета', async () => {
+  const f = checkoutFixture('https://example.test/terms-v1');
+  await f.app.openTopup();
+  assert.match(f.nodes.sheetBody.innerHTML, /data-pack="small"[^>]+aria-pressed="true"/);
+  assert.match(f.main().label, /20/);
+  assert.equal(f.main().opts.enabled, false);
+  f.nodes.paymentTerms.onchange({target:{checked:true}});
+  await f.main().run();
+  assert.equal(f.calls[1].body.pack_id, 'small');
+  assert.equal(f.calls[1].body.method, 'stars');
 });
 
 function fixture({balance=0, free=false, api, recipients=people, last=null, type=true} = {}) {

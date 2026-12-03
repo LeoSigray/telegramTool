@@ -113,6 +113,20 @@ class PaidOutreachApiTest(unittest.TestCase):
             assert call is not None
             self.assertFalse(call.kwargs['ok'])
 
+    def test_purchase_terms_are_public_and_available_from_the_bot(self):
+        page = self.client.get('/miniapp/static/attempt-terms-v1.html')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('одно сообщение одному получателю', page.text)
+        self.assertIn('/paysupport', page.text)
+        with patch.object(miniapp.bot, 'send', new_callable=AsyncMock) as send:
+            self.client.post('/miniapp/bot/webhook', json={'message':{
+                'chat':{'id':1,'type':'private'},'from':{'id':1},'text':'/terms'}}, headers={
+                'X-Telegram-Bot-Api-Secret-Token':miniapp.bot.webhook_secret()}).raise_for_status()
+            send.assert_awaited_once()
+            call = send.await_args
+            assert call is not None
+            self.assertIn('https://example.test/terms-v1', call.args[1])
+
     def test_pay_support_opens_the_existing_support_thread(self):
         update = {'message':{'chat':{'id':1,'type':'private'},'from':{'id':1},'text':'/paysupport'}}
         with patch.object(miniapp.bot, 'send', new_callable=AsyncMock) as send:
