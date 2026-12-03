@@ -62,7 +62,7 @@ test('без опубликованных условий выставить сч
   assert.deepEqual(f.calls.map(x=>x.route),['packs']);
 });
 
-function fixture({balance=0, free=false, api} = {}) {
+function fixture({balance=0, free=false, api, recipients=people, last=null, type=true} = {}) {
   const nodes = new Map(), posts = [];
   const $ = id => {
     if (!nodes.has(id)) nodes.set(id, {isConnected:true, focus(){}, value:''});
@@ -74,15 +74,43 @@ function fixture({balance=0, free=false, api} = {}) {
     S, $, esc:String, setMain:(label, run, opts)=>{main={label,run,opts};},
     openSheet:layer=>{S.layer=layer;}, closeSheet:()=>{S.layer=null;},
     openTopup:options=>{checkout=options;}, refreshMe(){}, mainProgress(){}, toast(){},
-    localStorage:{getItem:()=>null,setItem(){}},
+    localStorage:{getItem:()=>JSON.stringify(last),setItem(){}},
     api:async (route, method, body)=>{posts.push({route,method,body});return api ? api() : {queued:2,balance:0};}
   });
-  flow.composeRecipients(people);
+  flow.composeRecipients(recipients);
   const text = 'Здравствуйте! Мой черновик.';
-  $('outreachText').value = text;
-  $('outreachText').oninput();
+  if (type) {
+    $('outreachText').value = text;
+    $('outreachText').oninput();
+  }
   return {S,$,text,posts,main:()=>main,checkout:()=>checkout};
 }
+
+test('у одного получателя видна строка «Кому», а пустой текст нельзя отправить', async () => {
+  const f = fixture({free:true, recipients:[people[0]], type:false});
+  assert.match(f.$('sheetBody').innerHTML, /Кому[^]*Первый/);
+  assert.doesNotMatch(f.$('sheetBody').innerHTML, /<details|Написать с нуля/);
+  assert.equal(f.main().label, 'Отправить');
+  assert.equal(f.main().opts.enabled, false);
+  await f.main().run();
+  assert.equal(f.posts.length, 0);
+});
+
+test('подстановка не затирает черновик, очистка снова отключает отправку', () => {
+  const f = fixture({free:true, last:'Текст прошлого сообщения', type:false});
+  assert.match(f.$('sheetBody').innerHTML, /<summary>[^]*2 получателя/);
+  assert.equal(f.main().label, 'Отправить двоим');
+  f.$('outreachExample').onclick();
+  assert.equal(f.$('outreachText').value, 'Текст прошлого сообщения');
+  f.$('outreachText').value = f.text;
+  f.$('outreachText').oninput();
+  f.$('outreachExample').onclick();
+  assert.equal(f.$('outreachText').value, f.text);
+  f.$('outreachClear').onclick();
+  assert.equal(f.$('outreachText').value, '');
+  assert.equal(f.main().opts.enabled, false);
+  assert.equal(f.posts.length, 0);
+});
 
 test('нехватка баланса ведёт к пополнению, возврат восстанавливает текст без отправки', async () => {
   const f = fixture({balance:1});

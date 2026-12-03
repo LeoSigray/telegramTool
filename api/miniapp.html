@@ -341,12 +341,26 @@ textarea:focus{border-color:var(--blue)}
 .search-result-types{display:flex;gap:6px}
 .search-result-types button{flex:1;min-width:0;min-height:44px;white-space:nowrap}
 .search-feed-meta{margin:0}
-.outreach-tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;margin:4px 0}
-.outreach-tools .btn{width:auto;min-height:44px;padding:0 12px;font-size:14px}
+/* Зона нажатия вторичных действий больше, чем видимая плашка. */
+.outreach-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.outreach-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.outreach-editor-heading h2{margin:0;font-size:21px;line-height:1.2;overflow-wrap:anywhere}
+#outreachCancel>span{width:30px;justify-content:center;padding:0;font-size:22px;line-height:1}
+.outreach-recipient,.outreach-recipients{margin:0 0 4px;color:var(--ink2);font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+.outreach-recipient strong{margin-inline-start:6px;color:var(--ink)}
+.outreach-recipients summary{display:list-item;align-content:center;min-height:44px;cursor:pointer;font-weight:600}
+.outreach-recipients ul{padding-inline-start:20px;margin:0 0 6px;max-height:120px;overflow:auto}
+.outreach-label{font-size:14px;font-weight:650}
+#outreachText{min-height:116px;padding:12px;border-radius:12px;font:inherit;font-size:16px;line-height:1.4;resize:none}
+.outreach-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;column-gap:8px;color:var(--ink2);font-size:12px}
+.outreach-tools .people-action{padding:0 0 0 6px;color:var(--ink2);font-size:13px}
+.outreach-tools [hidden]{display:none}
+.outreach-editor .note,.outreach-editor .err{margin:0}
+.sheet:has(.outreach-editor) .foot{border-top:1px solid var(--line);padding-top:10px}
+.sheet:has(.outreach-editor) #sheetBtn{height:44px;border-radius:12px;box-shadow:none;background:var(--blue-ink);color:var(--card-cta-text,#fff);font-size:15px}
+:root[data-theme="dark"] .sheet:has(.outreach-editor) #sheetBtn{--card-cta-text:#0A1424}
+.sheet:has(.outreach-editor) #sheetBtn:disabled{opacity:1;background:var(--muted-bg);color:var(--ink2);cursor:default}
 .outreach-check{width:22px;height:22px;flex:none;accent-color:var(--blue)}
-.outreach-editor-heading{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:12px}
-.outreach-editor-heading h2{margin:0;overflow-wrap:anywhere}
-.outreach-editor-heading .btn{flex:none;width:auto;min-height:44px;padding:0 11px;font-size:13px}
 #searchFlowScreen:has(.outreach-footer){padding-bottom:calc(var(--safe-bottom) + 104px)}
 .people-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--ink2);font-size:13px}
 .people-action,.person-expand{background:none;border:0;color:var(--blue-ink);font:inherit;font-weight:650;min-height:44px;padding:0 8px;cursor:pointer}
@@ -633,7 +647,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=search-setup-outreach-1"></script>
+<script src="static/miniapp-search.js?v=outreach-editor-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -1205,7 +1219,11 @@ function setMain(text, rawClick, opts) {
     const mb = tg.MainButton;
     if (mainHandler) mb.offClick(mainHandler);
     mainHandler = onClick;
-    mb.setParams({text, is_active: enabled, is_visible: true, color: "#0A7CFF", text_color: "#FFFFFF"});
+    const inactiveEditor = S.layer === "search-message" && !enabled;
+    const dark = document.documentElement.dataset.theme === "dark";
+    mb.setParams({text, is_active: enabled, is_visible: true,
+      color: inactiveEditor ? (dark ? "#253449" : "#E6EDF6") : "#0A7CFF",
+      text_color: inactiveEditor ? (dark ? "#A9B8D0" : "#51627E") : "#FFFFFF"});
     mb.onClick(mainHandler);
     $("sheetFoot").classList.add("native");
   } else {

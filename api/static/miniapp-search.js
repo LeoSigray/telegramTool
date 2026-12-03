@@ -826,15 +826,24 @@ const SearchFlow = (() => {
     const example = S.me.channel?.text || "Здравствуйте! Увидел ваш запрос в Telegram. Он ещё актуален? Если да, могу рассказать, чем помочь.";
     const sheet = $("sheetBody");
     openSheet("search-message");
-    sheet.innerHTML = `<div class="outreach-editor-heading"><h2>${count === 1 ? "Первое сообщение" : `Сообщение · ${count} получателям`}</h2>
-      <button class="btn soft" id="outreachCancel" type="button">Отмена</button></div>
-      <details ${count === 1 ? "open" : ""}><summary>Получатели · ${count}</summary><ul>${recipients.map(r => `<li>${esc(r.name)}</li>`).join("")}</ul></details>
-      <div class="outreach-tools"><button class="btn soft" id="outreachExample" type="button">${last ? "Последний текст" : "Вставить пример"}</button>
-        <button class="btn soft" id="outreachClear" type="button">Написать с нуля</button></div>
-      <label class="search-field">Текст сообщения<textarea id="outreachText" maxlength="1000" placeholder="Введите сообщение…"></textarea></label>
-      ${count > 1 ? '<p class="note">Все получат один и тот же текст.</p>' : ""}
-      ${free ? "" : `<p class="note">Нужно отправок: ${count}. <span id="outreachBalance">Доступно: ${Number(S.me.search_flow.balance) || 0}</span>. Если сообщение не уйдёт, отправка вернётся на баланс.</p>`}<p class="err" id="outreachError" role="alert" hidden></p>`;
+    const names = count === 1
+      ? `<p class="outreach-recipient">Кому <strong>${esc(recipients[0].name)}</strong></p>`
+      : `<details class="outreach-recipients"><summary>${count} получател${count < 5 ? "я" : "ей"}</summary>
+        <ul>${recipients.map(r => `<li>${esc(r.name)}</li>`).join("")}</ul></details>`;
+    sheet.innerHTML = `<section class="outreach-editor" aria-labelledby="outreachTitle">
+      <header class="outreach-editor-heading"><h2 id="outreachTitle">${count === 1 ? "Первое сообщение" : "Новое сообщение"}</h2>
+        <button class="search-action" id="outreachCancel" type="button" aria-label="Закрыть редактор"><span aria-hidden="true">×</span></button></header>
+      ${names}
+      <label class="outreach-label" for="outreachText">Сообщение</label>
+      <textarea id="outreachText" maxlength="1000" rows="4" aria-describedby="outreachTextHint" placeholder="Напишите сообщение…"></textarea>
+      <div class="outreach-tools"><span id="outreachTextHint">Минимум 10 символов</span>
+        <button class="people-action" id="outreachExample" type="button">${last ? "Вставить прошлый текст" : "Вставить пример"}</button>
+        <button class="people-action" id="outreachClear" type="button" hidden>Очистить</button></div>
+      ${count > 1 ? '<p class="note">Один и тот же текст для всех получателей.</p>' : ""}
+      ${free ? "" : `<p class="note">Нужно отправок: ${count}. <span id="outreachBalance">Доступно: ${Number(S.me.search_flow.balance) || 0}</span>. Если сообщение не уйдёт, отправка вернётся на баланс.</p>`}
+      <p class="err" id="outreachError" role="alert" hidden></p></section>`;
     const field = $("outreachText"), err = $("outreachError");
+    const insert = $("outreachExample"), clear = $("outreachClear");
     field.value = draft;
     let sending = false;
     const shortage = () => free ? 0 : Math.max(0, count - (Number(S.me.search_flow.balance) || 0));
@@ -844,9 +853,14 @@ const SearchFlow = (() => {
         active: () => field.isConnected && S.layer === "search-message"});
     };
     const confirm = () => {
+      const length = field.value.trim().length;
+      insert.hidden = !!field.value;
+      clear.hidden = !field.value;
+      $("outreachTextHint").textContent = length < 10 ? "Минимум 10 символов" : `${field.value.length} / 1000`;
       if (!free) $("outreachBalance").textContent = `Доступно: ${Number(S.me.search_flow.balance) || 0}`;
       if (shortage()) setMain("Пополнить баланс", topup, {enabled: !sending});
-      else setMain(`Отправить · ${count}`, send, {enabled: !sending && field.value.trim().length >= 10});
+      else setMain(count === 1 ? "Отправить" : count === 2 ? "Отправить двоим" : `Отправить ${count} получателям`, send,
+        {enabled: !sending && length >= 10});
     };
     async function send() {
       const text = field.value.trim();
@@ -879,8 +893,8 @@ const SearchFlow = (() => {
       }
     }
     $("outreachCancel").onclick = closeSheet;
-    $("outreachExample").onclick = () => { if (!sending) { field.value = (last || example).slice(0, 1000); confirm(); } };
-    $("outreachClear").onclick = () => { if (!sending) { field.value = ""; field.focus(); confirm(); } };
+    insert.onclick = () => { if (!sending && !field.value) { field.value = (last || example).slice(0, 1000); field.focus(); confirm(); } };
+    clear.onclick = () => { if (!sending) { field.value = ""; field.focus(); confirm(); } };
     field.oninput = confirm;
     confirm();
   }
