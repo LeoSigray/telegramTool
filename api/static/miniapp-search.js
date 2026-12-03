@@ -85,22 +85,35 @@ const SearchFlow = (() => {
     return feedState;
   }
 
-  function readFeed(force = false) {
+  function readFeed(force = false, afterPending = false) {
     const state = currentFeed();
-    if (state.request) return state.request;
+    if (state.request) {
+      // Запрос, начатый до новой публикации, может вернуть предыдущий снимок.
+      if (afterPending) state.refreshAgain = true;
+      return state.request;
+    }
     if (!force && state.snapshot && Date.now() - state.at < FEED_MAX_AGE) return Promise.resolve(state.snapshot);
     // Главная и результаты используют один запрос; ответ старой ниши не меняет счётчики.
     state.request = api("search-feed").then(feed => {
       state.snapshot = feed;
       state.at = Date.now();
-      if (S.tab === "home" && currentFeed() === state) paintHomeCounts();
+      if (currentFeed() === state) {
+        paintHomeCounts();
+        state.onSnapshot?.(feed);
+      }
       return feed;
-    }).finally(() => { state.request = null; });
+    }).finally(() => {
+      state.request = null;
+      if (state.refreshAgain) {
+        state.refreshAgain = false;
+        if (!document.hidden && currentFeed() === state) readFeed(true).catch(() => {});
+      }
+    });
     return state.request;
   }
 
-  function updateHomeCounts(force = false) {
-    if (S.me.channel?.status === "ready" && !document.hidden) readFeed(force).catch(() => {});
+  function updateHomeCounts(force = false, afterPending = false) {
+    if (S.me.channel?.status === "ready" && !document.hidden) readFeed(force, afterPending).catch(() => {});
   }
 
   function paintHomeCounts() {
@@ -108,9 +121,10 @@ const SearchFlow = (() => {
     const homeCounts = feed && Object.fromEntries(Object.keys(modes).map(kind => [kind, (feed[kind] || []).length]));
     for (const kind of Object.keys(modes)) {
       const label = document.getElementById("home-count-" + kind);
-      if (label) label.textContent = homeCounts ? `${fmt(homeCounts[kind])} в базе` : "";
+      const text = homeCounts ? `${fmt(homeCounts[kind])} в базе` : "";
+      if (label && label.textContent !== text) label.textContent = text;
     }
-    if (!homeJob && !homeNotice && hasSearchSetup()) {
+    if (S.tab === "home" && !homeJob && !homeNotice && hasSearchSetup()) {
       const kinds = selectedKinds();
       if (kinds.length && homeCounts) $("hint").textContent = `В базе: ${fmt(kinds.reduce((n, kind) => n + homeCounts[kind], 0))}`;
     }
@@ -459,7 +473,7 @@ const SearchFlow = (() => {
     homeJob = null;
     homeNotice = message;
     if (S.tab === "home") renderHome();
-    updateHomeCounts(true);
+    updateHomeCounts(true, true);
   }
 
   function completeHomeSearch(job, status, count) {
@@ -484,8 +498,9 @@ const SearchFlow = (() => {
     job.count = count;
     const revision = rows.map(r => `${r.kind}:${r.count}`).sort().join(";");
     if (job.revision !== revision) {
+      const alreadyFound = count > 0 || job.revision !== undefined;
       job.revision = revision;
-      updateHomeCounts(true);
+      updateHomeCounts(true, alreadyFound);
     } else if (S.tab === "home") updateHomeCounts();
     if (!job.canceling) job.error = "";
     return true;
@@ -653,14 +668,14 @@ const SearchFlow = (() => {
   async function collections() {
     step = "collections";
     const epoch = ++feedEpoch;
-    const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch;
+    const state = currentFeed();
+    const active = () => S.tab === "collections" && step === "collections" && epoch === feedEpoch && currentFeed() === state;
     function paint(body, rows = []) {
       display("Результаты", body, false, `<button type="button" class="search-action search-export" id="searchExport"
         ${rows.length ? "" : "disabled"}><span>Экспорт</span></button>`);
       const kind = feedKind;
       $("searchExport").onclick = () => exportResults(kind, rows).catch(() => toast("Не удалось экспортировать результаты"));
     }
-    const state = currentFeed();
     const cached = state.snapshot;
     if (!cached) paint('<p class="note">Загружаем результаты…</p>');
     try {
@@ -681,7 +696,7 @@ const SearchFlow = (() => {
         const title = channel?.kind === "channel" ? "@" + channel.handle : channel?.handle;
         const tabs = Object.entries(feedLabels).map(([kind, label]) => `
           <button type="button" data-feed-kind="${kind}" class="${kind === feedKind ? "on" : ""}"
-            aria-pressed="${kind === feedKind}">${label} ${fmt((feed[kind] || []).length)}</button>`).join("");
+            aria-pressed="${kind === feedKind}">${label} ${fmt(((state.snapshot || feed)[kind] || []).length)}</button>`).join("");
         const eligible = rows.flatMap((item, i) => feedKind === "people" && !item.conversation_id && (!item.outreach || item.outreach === "new") ? [i] : []);
         const controls = eligible.length ? `<div class="people-toolbar"><span>${selecting ? "Кому написать" : "Люди по вашей нише"}</span>
           ${selecting ? (eligible.length <= limit ? `<button class="people-action" id="outreachAll" type="button">Выбрать всех</button>` : `<small>До ${limit} за раз</small>`) :
@@ -787,34 +802,40 @@ const SearchFlow = (() => {
         };
         if ($("outreachCompose")) $("outreachCompose").onclick = () => { if (picked.size) composeRecipients([...picked].map(i => rows[i])); };
       }
+      function applySnapshot(next) {
+        if (!active()) return;
+        const area = $("searchFlowScreen");
+        // Номера на вкладках обновляются даже когда нельзя менять карточки под открытой формой.
+        area.querySelectorAll("[data-feed-kind]").forEach(el => {
+          const kind = el.dataset.feedKind;
+          const text = `${feedLabels[kind]} ${fmt((next[kind] || []).length)}`;
+          if (el.textContent !== text) el.textContent = text;
+        });
+        if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) return;
+        const changed = JSON.stringify(next[feedKind]) !== JSON.stringify(feed[feedKind]) ||
+          (feedKind === "groups" && JSON.stringify(next.group_stats) !== JSON.stringify(feed.group_stats));
+        const keys = new Set([...expanded].map(i => feed.people[i]).filter(Boolean).map(x => `${x.search_id}:${x.id}`));
+        feed = next;
+        expanded.clear();
+        feed.people.forEach((x, i) => { if (keys.has(`${x.search_id}:${x.id}`)) expanded.add(i); });
+        if (changed) { const scroll = area.scrollTop; render(); area.scrollTop = scroll; }
+      }
       render();
+      state.onSnapshot = applySnapshot;
       async function refreshLiveFeed() {
         if (!active()) return;
-        if (document.hidden || selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) {
-          setTimeout(refreshLiveFeed, SEARCH_POLL_MS); return;
-        }
-        try {
-          const next = await readFeed(true);
-          if (!active()) return;
-          if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, SEARCH_POLL_MS); return; }
-          if (JSON.stringify(next) !== JSON.stringify(feed)) {
-            const area = $("searchFlowScreen"), scroll = area.scrollTop;
-            const changed = JSON.stringify(next[feedKind]) !== JSON.stringify(feed[feedKind]) ||
-              (feedKind === "groups" && JSON.stringify(next.group_stats) !== JSON.stringify(feed.group_stats));
-            const keys = new Set([...expanded].map(i => feed.people[i]).filter(Boolean).map(x => `${x.search_id}:${x.id}`));
-            feed = next;
-            expanded.clear();
-            feed.people.forEach((x, i) => { if (keys.has(`${x.search_id}:${x.id}`)) expanded.add(i); });
-            if (changed) { render(); area.scrollTop = scroll; }
-            else area.querySelectorAll("[data-feed-kind]").forEach(el => {
-              const kind = el.dataset.feedKind;
-              const text = `${feedLabels[kind]} ${fmt((feed[kind] || []).length)}`;
-              if (el.textContent !== text) el.textContent = text;
-            });
+        if (!document.hidden) {
+          if (state.snapshot !== feed) applySnapshot(state.snapshot);
+          if (state.snapshot.search_active || homeJob || initialRefresh) {
+            initialRefresh = false;
+            try { await readFeed(true); } catch { /* Оставляем последний успешный снимок. */ }
           }
-        } catch { /* Следующий запрос: показываем уже полученную выдачу. */ }
-        if (active() && (feed.search_active || homeJob)) setTimeout(refreshLiveFeed, SEARCH_POLL_MS);
+        }
+        if (active() && (state.snapshot.search_active || homeJob || state.snapshot !== feed || initialRefresh)) {
+          setTimeout(refreshLiveFeed, SEARCH_POLL_MS);
+        }
       }
+      let initialRefresh = !!cached;
       if (cached) void refreshLiveFeed();
       else if (feed.search_active || homeJob) setTimeout(refreshLiveFeed, SEARCH_POLL_MS);
     } catch (error) {

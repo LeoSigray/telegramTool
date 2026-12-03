@@ -11,7 +11,7 @@ function fixture(config, api, feed = () => Promise.resolve({people:[],groups:[],
     return nodes.get(id);
   };
   const S = {tab: 'home', me: {channel: {status:'ready', kind:'topic',handle:'Разработка iOS'}, user: {id: 1}, search_flow: {free:true, goal:'Найти работодателей'}}};
-  const ctx = {S, api: (path, ...args) => path === "search-feed" ? feed() : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
+  const ctx = {S, api: (path, ...args) => path === "search-feed" ? feed() : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, initials: name => name?.[0] || '', syncBack() {}, toast() {},
     showTab(tab) { S.tab = tab; }, setTimeout(fn) { timers.push(fn); return fn; },
     clearTimeout(fn) { const i = timers.indexOf(fn); if (i !== -1) timers.splice(i, 1); },
     localStorage: {getItem: () => JSON.stringify(config)}};
@@ -75,6 +75,49 @@ test('результаты и главная используют один се�
   fx.S.tab = 'home';
   fx.flow.renderHome();
   assert.equal(fx.$('home-count-people').textContent, '0 в базе');
+});
+
+test('один ответ обновляет счётчики главной и результатов даже при открытой форме', async () => {
+  const make = (n, kind) => Array.from({length:n}, (_, i) => ({name:`${kind} ${i}`, outreach:'reserved'}));
+  const first = {people:make(36,'people'), groups:[], channels:make(5,'channels'), search_active:true};
+  const latest = {...first, groups:make(2,'groups'), channels:make(6,'channels')};
+  let requests = 0, release;
+  const fx = fixture({kinds:['people','groups','channels']}, () => assert.fail('без запуска поиска'), () =>
+    ++requests === 1 ? Promise.resolve(first) : new Promise(resolve => { release = resolve; }));
+  fx.flow.renderHome();
+  await new Promise(setImmediate);
+  assert.equal(fx.$('home-count-groups').textContent, '0 в базе');
+  const tabs = Object.keys(latest).slice(0, 3).map(feedKind => ({dataset:{feedKind}}));
+  fx.$('searchFlowScreen').querySelectorAll = selector => selector === '[data-feed-kind]' ? tabs : [];
+  fx.S.tab = 'collections';
+  await fx.flow.collections();
+  fx.S.layer = 'search-message';
+  release(latest);
+  await new Promise(setImmediate);
+  assert.deepEqual(tabs.map(tab => tab.textContent), ['Люди 36','Чаты 2','Каналы 6']);
+  assert.equal(fx.$('home-count-groups').textContent, '2 в базе');
+  assert.equal(fx.$('home-count-channels').textContent, '6 в базе');
+  assert.match(fx.html(), /Люди 36/);
+});
+
+test('если результат опубликовали во время старого GET, сразу запрашивается новая лента', async () => {
+  const first = {people:[],groups:[],channels:[]};
+  let count = 0, fetches = 0, release;
+  const fx = fixture({kind:'groups'}, (_path, method) => Promise.resolve(method === 'POST' ? {id:7} :
+    {items:[{kind:'groups',count,status:'running'}]}), () => {
+    fetches++;
+    if (fetches === 1) return new Promise(resolve => { release = resolve; });
+    return Promise.resolve({...first,groups:[{}, {}]});
+  });
+  fx.flow.renderHome();
+  await fx.flow.start();
+  count = 2;
+  await fx.timers.shift()();
+  assert.equal(fetches, 1);
+  release(first);
+  await new Promise(setImmediate);
+  assert.equal(fetches, 2);
+  assert.equal(fx.$('home-count-groups').textContent, '2 в базе');
 });
 
 test('скрытый радар не меняет фазу на каждом ответе, а дома показывает свежий статус', async () => {

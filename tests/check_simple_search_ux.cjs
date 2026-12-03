@@ -14,7 +14,7 @@ function fixture(saved = {}, people = []) {
     return nodes.get(id);
   };
   const flow = vm.runInNewContext(source.replace('return { renderHome,', 'return { configFor, sourceEvidence, filterSection, renderHome,') + '\nSearchFlow', {
-    S, $, ICON:{}, syncBack(){}, setTimeout(){}, initials:s=>s[0],
+    S, $, document:{getElementById:$}, ICON:{}, syncBack(){}, setTimeout(){}, initials:s=>s[0],
     api:async()=>({people,channels:[],groups:[{name:'Маленький',members:10},{name:'Большой',members:500}],group_stats:{checked:2}}),
     esc: x => String(x).replaceAll('<','&lt;').replaceAll('"','&quot;'), fmt:String,
     localStorage:{getItem:key => JSON.stringify(store.get(key) ?? null), setItem:(key,value)=>store.set(key,JSON.parse(value))}

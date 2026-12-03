@@ -673,7 +673,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=radar-live-counts-1"></script>
+<script src="static/miniapp-search.js?v=radar-live-counts-2"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -1008,6 +1008,7 @@ async function api(path, method, body) {
       headers: {"Content-Type": "application/json", "X-Telegram-Init-Data": tg.initData},
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
+      cache: path === "search-feed" || /^search-batches\/\d+$/.test(path) ? "no-store" : "default",
     });
     data = await res.json();
   } catch (cause) {
