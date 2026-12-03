@@ -673,7 +673,7 @@ border-bottom:1px solid #e6c87b;text-align:center;font:500 14px/1.5 Inter,system
 <div id="msgMenu" class="menu" role="menu" hidden></div>
 <div id="toast" class="toast glass" role="status" aria-live="polite"></div>
 
-<script src="static/miniapp-search.js?v=export-details-1"></script>
+<script src="static/miniapp-search.js?v=radar-live-counts-1"></script>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -968,6 +968,7 @@ const maintenanceText = () => LANG === "en"
 let maintenanceBanner = null;
 let serviceMaintenance = false;
 function showMaintenance(visible) {
+  const changed = serviceMaintenance !== Boolean(visible);
   serviceMaintenance = Boolean(visible);
   if (!maintenanceBanner) {
     maintenanceBanner = document.createElement("div");
@@ -979,7 +980,7 @@ function showMaintenance(visible) {
   maintenanceBanner.textContent = maintenanceText();
   maintenanceBanner.hidden = !visible;
   if (serviceMaintenance && typeof orbHoldEnd === "function") orbHoldEnd();
-  if (S.me) renderHome();
+  if (S.me && (!S.me.search_flow || (changed && S.tab === "home"))) renderHome();
 }
 let serviceCheckBusy = false;
 async function checkService() {
@@ -2217,6 +2218,7 @@ function messengerEnabled() {
 
 function showTab(tab) {
   if (tab === "chats" && !messengerEnabled()) tab = "home";
+  const previous = S.tab;
   S.tab = tab;
   ["home", "chats", "profile"].forEach((t) => { $(t).hidden = t !== tab; });
   $("searchFlowScreen").hidden = tab !== "collections" && tab !== "search";
@@ -2226,6 +2228,7 @@ function showTab(tab) {
   if (tab === "chats") { renderTransit(); loadChats(); }
   if (tab === "profile") renderProfile();
   if (tab === "home") renderHome();
+  SearchFlow.onTabChanged(previous);
 }
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => { hap("select"); showTab(b.dataset.tab); }));
 

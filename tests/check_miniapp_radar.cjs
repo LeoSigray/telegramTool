@@ -4,15 +4,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../api/static/miniapp-search.js'), 'utf8');
 
-function fixture(config, api) {
+function fixture(config, api, feed = () => Promise.resolve({people:[],groups:[],channels:[]})) {
   const nodes = new Map(), timers = [];
   const $ = id => {
     if (!nodes.has(id)) nodes.set(id, {dataset: {}, setAttribute() {}, querySelector: () => null, querySelectorAll: () => []});
     return nodes.get(id);
   };
   const S = {tab: 'home', me: {channel: {status:'ready', kind:'topic',handle:'Разработка iOS'}, user: {id: 1}, search_flow: {free:true, goal:'Найти работодателей'}}};
-  const ctx = {S, api: (path, ...args) => path === "search-feed" ? Promise.resolve({people:[],groups:[],channels:[]}) : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
-    showTab(tab) { S.tab = tab; }, setTimeout(fn) { timers.push(fn); },
+  const ctx = {S, api: (path, ...args) => path === "search-feed" ? feed() : api(path, ...args), $, document:{getElementById:$}, ICON: {}, esc: String, fmt: String, syncBack() {}, toast() {},
+    showTab(tab) { S.tab = tab; }, setTimeout(fn) { timers.push(fn); return fn; },
+    clearTimeout(fn) { const i = timers.indexOf(fn); if (i !== -1) timers.splice(i, 1); },
     localStorage: {getItem: () => JSON.stringify(config)}};
   const flow = vm.runInNewContext(source + '\nSearchFlow', ctx);
   return {flow, $, S, timers, html: () => $('searchFlowScreen').innerHTML};
@@ -39,6 +40,54 @@ test('тап сразу открывает радар, затем видны о�
   await fx.timers.shift()();
   assert.match(fx.$('hint').textContent, /Ничего не нашли/);
   assert.equal(fx.$('homeSearchRadar').hidden, true);
+});
+
+test('три счётчика обновляются по опубликованным карточкам до завершения поиска', async () => {
+  let published = {people:[{}], groups:[{}], channels:[{}]};
+  let progress = [0, 0, 0];
+  const fx = fixture({kinds:['people','groups','channels']}, (_path, method) => Promise.resolve(method === 'POST' ? {id: 7} :
+    {items:Object.keys(published).map((kind, i) => ({kind, count:progress[i], status:'running'}))}),
+    () => Promise.resolve(published));
+  fx.flow.renderHome();
+  await fx.flow.start();
+  published = {people:[{}, {}, {}], groups:[{}, {}], channels:[{}, {}, {}, {}]};
+  progress = [2, 1, 3];
+  await fx.timers.shift()();
+  await new Promise(setImmediate);
+  assert.equal(fx.$('home-count-people').textContent, '3 в базе');
+  assert.equal(fx.$('home-count-groups').textContent, '2 в базе');
+  assert.equal(fx.$('home-count-channels').textContent, '4 в базе');
+  assert.match(fx.$('hint').textContent, /Уже найдено 6/);
+});
+
+test('результаты и главная используют один сетевой запрос при переключении', async () => {
+  let calls = 0, resolve;
+  const fx = fixture({kind:'people'}, () => assert.fail('только чтение ленты'), () => {
+    calls++;
+    return new Promise(r => { resolve = r; });
+  });
+  fx.flow.renderHome();
+  fx.S.tab = 'collections';
+  const open = fx.flow.collections();
+  assert.equal(calls, 1);
+  resolve({people:[],groups:[],channels:[]});
+  await open;
+  fx.S.tab = 'home';
+  fx.flow.renderHome();
+  assert.equal(fx.$('home-count-people').textContent, '0 в базе');
+});
+
+test('скрытый радар не меняет фазу на каждом ответе, а дома показывает свежий статус', async () => {
+  const phases = ['running', 'queued'];
+  const fx = fixture({kind:'people'}, (_path, method) => Promise.resolve(method === 'POST' ? {id:7} :
+    {items:[{kind:'people',status:phases.shift(),count:1}]}));
+  await fx.flow.start();
+  fx.S.tab = 'collections';
+  const phase = fx.$('homeSearchRadar').dataset.phase;
+  await fx.timers.shift()();
+  assert.equal(fx.$('homeSearchRadar').dataset.phase, phase);
+  fx.S.tab = 'home'; fx.flow.renderHome();
+  assert.match(fx.$('hint').textContent, /следующий раунд/);
 });
 
 test('остановка по качеству объясняет необходимость уточнить цель', async () => {

@@ -37,9 +37,9 @@ const SearchFlow = (() => {
     try { return JSON.parse(localStorage.getItem(key(name))); } catch { return null; }
   }
 
-  let homeCounts = null;
-  let homeCountsKey = null;
-  let homeCountsPending = null;
+  let feedState = null;
+  const FEED_MAX_AGE = 5000;
+  const SEARCH_POLL_MS = 2300;
 
   function selectedKinds() {
     if (homeKind !== undefined) return homeKind;
@@ -78,25 +78,34 @@ const SearchFlow = (() => {
       city:kind === "groups" ? saved.city || "" : "", comments_only:kind === "channels" && !!saved.comments_only};
   }
 
-  function updateHomeCounts(force = false) {
+  function currentFeed() {
     const channel = S.me.channel;
-    if (channel?.status !== "ready") return;
-    const project = JSON.stringify([S.me.user.id, channel.kind, channel.handle, S.me.search_flow.goal]);
-    if (!force && (homeCountsKey === project || homeCountsPending === project)) return;
-    if (homeCountsKey !== project) homeCounts = null;
-    const request = api("search-feed");
-    homeCountsPending = project;
-    homeCountsRequest = request;
-    request.then(feed => {
-      if (homeCountsRequest !== request) return;
-      homeCounts = Object.fromEntries(Object.keys(modes).map(kind => [kind, (feed[kind] || []).length]));
-      homeCountsKey = project;
-      paintHomeCounts();
-    }).catch(() => {}).finally(() => { if (homeCountsRequest === request) homeCountsPending = null; });
+    const key = JSON.stringify([S.me.user.id, channel?.kind, channel?.handle, S.me.search_flow.goal]);
+    if (feedState?.key !== key) feedState = {key, snapshot:null, at:0, request:null};
+    return feedState;
   }
-  let homeCountsRequest;
+
+  function readFeed(force = false) {
+    const state = currentFeed();
+    if (state.request) return state.request;
+    if (!force && state.snapshot && Date.now() - state.at < FEED_MAX_AGE) return Promise.resolve(state.snapshot);
+    // Главная и результаты используют один запрос; ответ старой ниши не меняет счётчики.
+    state.request = api("search-feed").then(feed => {
+      state.snapshot = feed;
+      state.at = Date.now();
+      if (S.tab === "home" && currentFeed() === state) paintHomeCounts();
+      return feed;
+    }).finally(() => { state.request = null; });
+    return state.request;
+  }
+
+  function updateHomeCounts(force = false) {
+    if (S.me.channel?.status === "ready" && !document.hidden) readFeed(force).catch(() => {});
+  }
 
   function paintHomeCounts() {
+    const feed = currentFeed().snapshot;
+    const homeCounts = feed && Object.fromEntries(Object.keys(modes).map(kind => [kind, (feed[kind] || []).length]));
     for (const kind of Object.keys(modes)) {
       const label = document.getElementById("home-count-" + kind);
       if (label) label.textContent = homeCounts ? `${fmt(homeCounts[kind])} в базе` : "";
@@ -424,25 +433,32 @@ const SearchFlow = (() => {
   }
 
   function renderHomeSearch() {
+    if (S.tab !== "home") return;
     const job = homeJob;
     $("orb").hidden = !!job;
     const figure = $("homeSearchRadar");
     figure.hidden = !job;
     if (job) {
-      figure.dataset.phase = job.phase;
+      // Не перезапускаем вращение от опроса или паузы между проходами.
+      const visualPhase = job.phase === "waiting" ? "running" : job.phase;
+      if (figure.dataset.phase !== visualPhase) figure.dataset.phase = visualPhase;
       const cancel = $("homeSearchCancel");
       cancel.disabled = !job.id || job.canceling;
       cancel.onclick = cancelHomeSearch;
-      $("hint").textContent = job.error || (job.canceling ? "Отменяем поиск…" :
-        job.phase === "running" ? (job.count ? `Уже найдено ${fmt(job.count)} · в «Результатах»` : "Идёт поиск") : job.phase === "queued" ? "В очереди" : "Запускаем поиск…");
+      const message = job.error || (job.canceling ? "Отменяем поиск…" : job.phase === "waiting" ?
+        (job.count ? `Ожидаем следующий раунд · найдено ${fmt(job.count)}` : "Ожидаем следующий раунд") :
+        job.phase === "running" ? (job.count ? `Уже найдено ${fmt(job.count)} · в «Результатах»` : "Идёт поиск") :
+        job.phase === "queued" ? "В очереди" : "Запускаем поиск…");
+      if ($("hint").textContent !== message) $("hint").textContent = message;
     } else if (homeNotice) $("hint").textContent = homeNotice;
   }
 
   function endHomeSearch(job, message) {
     if (homeJob !== job) return;
+    clearTimeout(job.timer);
     homeJob = null;
     homeNotice = message;
-    renderHome();
+    if (S.tab === "home") renderHome();
     updateHomeCounts(true);
   }
 
@@ -463,25 +479,48 @@ const SearchFlow = (() => {
       else completeHomeSearch(job, status, count);
       return false;
     }
-    job.phase = running ? "running" : "queued";
+    job.hasRun ||= running || count > 0;
+    job.phase = running ? "running" : job.hasRun ? "waiting" : "queued";
     job.count = count;
+    const revision = rows.map(r => `${r.kind}:${r.count}`).sort().join(";");
+    if (job.revision !== revision) {
+      job.revision = revision;
+      updateHomeCounts(true);
+    } else if (S.tab === "home") updateHomeCounts();
     if (!job.canceling) job.error = "";
     return true;
   }
 
   async function pollHomeSearch(job) {
-    if (homeJob !== job) return;
+    if (homeJob !== job || !job.id || job.polling || document.hidden) return;
+    clearTimeout(job.timer);
+    job.polling = true;
     try {
       const {items} = await api("search-batches/" + job.id);
-      if (!applyProgress(job, items)) return;
+      applyProgress(job, items);
     } catch {
       job.error = "Не удалось обновить статус. Повторяем…";
-    }
-    if (homeJob === job) {
-      renderHomeSearch();
-      setTimeout(() => pollHomeSearch(job), 2300);
+    } finally {
+      job.polling = false;
+      if (homeJob === job) {
+        renderHomeSearch();
+        if (!document.hidden) job.timer = setTimeout(() => pollHomeSearch(job), SEARCH_POLL_MS);
+      }
     }
   }
+
+  function onTabChanged(previous) {
+    if (!S.me?.search_flow || document.hidden || previous === S.tab) return;
+    if (S.tab === "home") updateHomeCounts(true);
+    if (homeJob) pollHomeSearch(homeJob);
+  }
+
+  if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", () => {
+    if (!S.me?.search_flow) return;
+    if (document.hidden) {
+      if (homeJob) clearTimeout(homeJob.timer);
+    } else onTabChanged();
+  });
 
   async function cancelHomeSearch() {
     const job = homeJob;
@@ -514,7 +553,7 @@ const SearchFlow = (() => {
     } catch (error) {
       endHomeSearch(job, "Не удалось запустить поиск");
       toast(error.message);
-    } finally { submitting = false; renderHome(); }
+    } finally { submitting = false; if (S.tab === "home") renderHome(); }
   }
 
   function status(row) {
@@ -621,9 +660,11 @@ const SearchFlow = (() => {
       const kind = feedKind;
       $("searchExport").onclick = () => exportResults(kind, rows).catch(() => toast("Не удалось экспортировать результаты"));
     }
-    paint('<p class="note">Загружаем результаты…</p>');
+    const state = currentFeed();
+    const cached = state.snapshot;
+    if (!cached) paint('<p class="note">Загружаем результаты…</p>');
     try {
-      let feed = await api("search-feed");
+      let feed = cached || await readFeed();
       if (!active()) return;
       let selecting = false;
       const picked = new Set();
@@ -749,23 +790,33 @@ const SearchFlow = (() => {
       render();
       async function refreshLiveFeed() {
         if (!active()) return;
-        if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, 2300); return; }
+        if (document.hidden || selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) {
+          setTimeout(refreshLiveFeed, SEARCH_POLL_MS); return;
+        }
         try {
-          const next = await api("search-feed");
+          const next = await readFeed(true);
           if (!active()) return;
-          if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, 2300); return; }
+          if (selecting || S.layer || document.activeElement?.closest?.('[data-feedback]')) { setTimeout(refreshLiveFeed, SEARCH_POLL_MS); return; }
           if (JSON.stringify(next) !== JSON.stringify(feed)) {
             const area = $("searchFlowScreen"), scroll = area.scrollTop;
+            const changed = JSON.stringify(next[feedKind]) !== JSON.stringify(feed[feedKind]) ||
+              (feedKind === "groups" && JSON.stringify(next.group_stats) !== JSON.stringify(feed.group_stats));
             const keys = new Set([...expanded].map(i => feed.people[i]).filter(Boolean).map(x => `${x.search_id}:${x.id}`));
             feed = next;
             expanded.clear();
             feed.people.forEach((x, i) => { if (keys.has(`${x.search_id}:${x.id}`)) expanded.add(i); });
-            render(); area.scrollTop = scroll;
+            if (changed) { render(); area.scrollTop = scroll; }
+            else area.querySelectorAll("[data-feed-kind]").forEach(el => {
+              const kind = el.dataset.feedKind;
+              const text = `${feedLabels[kind]} ${fmt((feed[kind] || []).length)}`;
+              if (el.textContent !== text) el.textContent = text;
+            });
           }
         } catch { /* Следующий запрос: показываем уже полученную выдачу. */ }
-        if (active() && feed.search_active) setTimeout(refreshLiveFeed, 2300);
+        if (active() && (feed.search_active || homeJob)) setTimeout(refreshLiveFeed, SEARCH_POLL_MS);
       }
-      if (feed.search_active) setTimeout(refreshLiveFeed, 2300);
+      if (cached) void refreshLiveFeed();
+      else if (feed.search_active || homeJob) setTimeout(refreshLiveFeed, SEARCH_POLL_MS);
     } catch (error) {
       if (active()) paint(`<p class="err" role="alert">${esc(error.message)}</p>${button("retrySearchFeed", "Повторить", "soft")}`);
       if (active()) $("retrySearchFeed").onclick = collections;
@@ -916,5 +967,5 @@ const SearchFlow = (() => {
     else showTab("home");
   }
 
-  return { renderHome, start, onboarding, openProject, collections, canGoBack, activeTab, back };
+  return { renderHome, start, onboarding, openProject, collections, canGoBack, activeTab, back, onTabChanged };
 })();
