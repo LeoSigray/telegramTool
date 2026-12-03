@@ -45,11 +45,11 @@ test('source evidence contains facts and no numerical relevance score', () => {
   assert.doesNotMatch(html,/из 100|%|балл|вероятност/);
   assert.match(flow.sourceEvidence({}),/не сохранена|неизвестна/);
 });
-test('synthetic activity is visible only with a demo label', () => {
+test('synthetic online is marked as a simulation without the word demo', () => {
   const {flow,$} = fixture();
   flow.renderHome();
-  assert.match($('plaque').innerHTML, /168 онлайн · демо/);
-  assert.doesNotMatch($('plaque').innerHTML, /3 онлайн/);
+  assert.match($('plaque').innerHTML, /168 онлайн · симуляция/);
+  assert.doesNotMatch($('plaque').innerHTML, /демо|3 онлайн/);
 });
 test('secondary result actions use compact buttons and keep the original targets', async () => {
   const {flow, area} = fixture({}, [{name:'Первый'}, {name:'Второй',conversation_id:22}]);

@@ -129,7 +129,7 @@ const SearchFlow = (() => {
     plaque.className = "plaque single search-status";
     const demo = S.me.search_flow.demo_online;
     const simulated = Number.isInteger(demo);
-    plaque.innerHTML = `<div class="txt"><i class="search-online" aria-hidden="true"></i>${fmt(simulated ? demo : S.me.search_flow.online)} онлайн${simulated ? " · демо" : ""}</div>`;
+    plaque.innerHTML = `<div class="txt"><i class="search-online" aria-hidden="true"></i>${fmt(simulated ? demo : S.me.search_flow.online)} онлайн${simulated ? " · симуляция" : ""}</div>`;
     const kinds = selectedKinds();
     orb.disabled = !ready || !hasSearchSetup() || !kinds.length || submitting || !!homeJob;
     S.orbMode = "";
