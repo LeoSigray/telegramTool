@@ -480,6 +480,13 @@ def search_feed(user: dict = Depends(current_user)) -> dict:
     return store.search_feed(user["tg_id"], outreach=True, dialogs=messenger_enabled(), live=True)
 
 
+@router.get("/api/search-export/{kind}", dependencies=[Depends(require_search_flow)])
+def search_export(kind: Literal['people', 'groups', 'channels'], response: Response,
+                  user: dict = Depends(current_user)) -> dict:
+    response.headers['Cache-Control'] = 'no-store'
+    return {'items': store.search_export(user['tg_id'], kind)}
+
+
 @router.get("/api/searches/{search_id}", dependencies=[Depends(require_search_flow)])
 def search_results(search_id: int, user: dict = Depends(current_user)) -> dict:
     search = _owned_search(user["tg_id"], search_id)

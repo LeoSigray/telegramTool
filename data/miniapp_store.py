@@ -598,6 +598,43 @@ def _card_evidence(item: dict) -> dict:
     return {}
 
 
+def _search_feed_rows(c, tg_id: int, goal: str):
+    return c.execute(
+        "SELECT s.id,s.kind,s.items,s.filters,s.status FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
+        " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
+        " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
+        " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.items!='[]')) ORDER BY s.id DESC LIMIT 100",
+        (tg_id, goal),
+    )
+
+
+def search_export(tg_id: int, kind: str) -> list[dict]:
+    """Только публичные поля опубликованных карточек своей текущей выборки."""
+    result, seen = [], set()
+    with _conn() as c:
+        for row in _search_feed_rows(c, tg_id, _search_goal(c, tg_id)):
+            if row['kind'] != kind:
+                continue
+            for item in json.loads(row['items']):
+                if kind == 'people':
+                    username = (item.get('username') or '').strip().removeprefix('@')
+                else:
+                    url = (item.get('url') or '').strip()
+                    link = re.fullmatch(r'https://t\.me/([A-Za-z0-9_]{4,32})/?', url, re.ASCII | re.IGNORECASE)
+                    username = link[1] if link else ''
+                if not re.fullmatch(r'[A-Za-z0-9_]{4,32}', username) or username.lower() in seen:
+                    continue
+                seen.add(username.lower())
+                description = item.get('description')
+                exported = {'name': item.get('name') or ('Пользователь Telegram' if kind == 'people' else username),
+                            'username': username, 'url': f'https://t.me/{username}',
+                            'description': description.strip()[:1024] if isinstance(description, str) else ''}
+                if kind != 'people':
+                    exported['members'] = item.get('members')
+                result.append(exported)
+    return result
+
+
 def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, live: bool = False) -> dict:
     """Лента текущего проекта: повторный прогон не дублирует карточки."""
     feed = {kind: [] for kind in ("people", "groups", "channels")}
@@ -620,13 +657,7 @@ def search_feed(tg_id: int, *, outreach: bool = False, dialogs: bool = False, li
                 " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
                 " AND s.status IN ('queued','running') LIMIT 1", (tg_id, goal),
             ).fetchone())
-        rows = c.execute(
-            "SELECT s.id,s.kind,s.items,s.filters,s.status FROM mini_searches s JOIN mini_users u ON u.tg_id=s.tg_id"
-            " WHERE s.tg_id=? AND s.project=u.channel AND s.project_kind=COALESCE(u.channel_kind,'channel')"
-            " AND COALESCE(json_extract(s.filters,'$.goal'),'')=?"
-            " AND (s.status='done' OR (s.kind='groups' AND s.status='failed') OR (s.items!='[]')) ORDER BY s.id DESC LIMIT 100", (tg_id, goal),
-        )
-        for row in rows:
+        for row in _search_feed_rows(c, tg_id, goal):
             kind = row["kind"]
             if kind not in feed:
                 continue

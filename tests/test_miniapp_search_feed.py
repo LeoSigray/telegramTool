@@ -22,6 +22,32 @@ class SearchFeedTest(unittest.TestCase):
             self.assertEqual(result['channels'], [])
 
 
+    def test_export_is_scoped_deduplicated_and_contains_only_public_fields(self):
+        item = {'username': 'Person_Nick', 'name': 'Пользователь', 'description': 'Био', 'user_id': 73,
+                'why': 'Внутреннее', 'evidence': {'kind': 'request', 'quote': 'Не для экспорта'}}
+        source = {'name': 'Чат', 'url': 'https://t.me/group_nick', 'members': 20, 'description': 'Про чат'}
+        legacy = {'name': 'Канал', 'url': 'https://t.me/channel_nick', 'members': 42}
+        with tempfile.TemporaryDirectory() as temp, patch.object(store, 'DB_PATH', Path(temp) / 'feed.db'):
+            store.init_store()
+            with store._conn() as db:
+                db.execute("INSERT INTO mini_users(tg_id,channel,channel_kind,created_at) VALUES (1,'тема','topic','now'),(2,'тема','topic','now')")
+                rows = [(1, 'people', 'тема', {}, [{**item, 'description': 'Старое био'}]),
+                        (1, 'people', 'тема', {}, [item]),
+                        (1, 'people', 'тема', {'goal': 'другая'}, [{**item, 'username':'wrong_goal'}]),
+                        (1, 'people', 'другая', {}, [{**item, 'username': 'wrong_project'}]),
+                        (1, 'groups', 'тема', {}, [source, {'url': 'https://t.me/+PrivateInvite', 'description': 'Закрыто'}]),
+                        (1, 'channels', 'тема', {}, [legacy])]
+                for owner, kind, project, filters, items in rows:
+                    db.execute("INSERT INTO mini_searches(tg_id,kind,project,project_kind,filters,created_at,status,items) "
+                               "VALUES (?,?,?,'topic',?,'now','done',?)", (owner, kind, project, json.dumps(filters), json.dumps(items)))
+            self.assertEqual(store.search_export(1, 'people'), [{'name': 'Пользователь', 'username': 'Person_Nick',
+                             'description': 'Био', 'url': 'https://t.me/Person_Nick'}])
+            self.assertEqual(store.search_export(1, 'groups'), [{**source, 'username': 'group_nick'}])
+            self.assertEqual(store.search_export(1, 'channels'), [{**legacy, 'username': 'channel_nick', 'description': ''}])
+            self.assertEqual(store.search_export(2, 'people'), [])
+            self.assertNotIn('username', store.search_feed(1)['people'][0])
+            self.assertNotIn('description', store.search_feed(1)['groups'][0])
+
     def test_people_feed_only_exposes_card_evidence(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(store, "DB_PATH", Path(temp) / "feed.db"):
             store.init_store()

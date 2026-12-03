@@ -33,7 +33,7 @@ def make_app(db_path):
     with store._conn() as db:
         db.execute("INSERT OR IGNORE INTO mini_users(tg_id,channel,channel_kind,channel_status,created_at) VALUES (1,'iOS','topic','ready','2026-01-01'),(2,'iOS','topic','ready','2026-01-01')")
     app = FastAPI()
-    allowed = {'/miniapp/api/search-goal', '/miniapp/api/search-setup', '/miniapp/api/searches', '/miniapp/api/search-feed', '/miniapp/api/search-batches',
+    allowed = {'/miniapp/api/search-goal', '/miniapp/api/search-setup', '/miniapp/api/searches', '/miniapp/api/search-feed', '/miniapp/api/search-export/{kind}', '/miniapp/api/search-batches',
                '/miniapp/api/search-batches/{batch}', '/miniapp/api/search-batches/{batch}/cancel',
                '/miniapp/api/searches/{search_id}/feedback', '/miniapp/api/searches/{search_id}/quality'}
     from fastapi import APIRouter
@@ -52,8 +52,9 @@ def make_app(db_path):
     @app.post('/fixture/seed')
     def seed():
         sid = store.create_search(1, 'people', {'people_mode':'mixed'})
-        store.claim_search()
-        items = [{'username':'fixture_person', 'user_id':42, 'name':'Демо: нанимающий', 'evidence':{
+        claimed = store.claim_search(kinds={'people'})
+        assert sid is not None and claimed is not None and claimed['id'] == sid
+        items = [{'username':'fixture_person', 'user_id':42, 'name':'Демо: нанимающий', 'description':'Публичное био стенда', 'evidence':{
             'kind':'request', 'quote':'Демонстрационный запрос: ищем iOS-разработчика',
             'communities':[{'title':'Демо-чат', 'url':'https://t.me/fixture_chat', 'activity':True},
                            {'title':'Демо-обсуждение', 'url':'https://t.me/fixture_discussion', 'confirmed_membership':True, 'scope':'discussion'}],
@@ -61,6 +62,17 @@ def make_app(db_path):
         store.publish_search_people(sid, items)
         store.finish_search(sid, items)
         return {'id':sid}
+
+    @app.post('/fixture/seed-export')
+    def seed_export():
+        seed()
+        for kind, name, username in [('groups', 'Демо-чат', 'fixture_group'), ('channels', 'Демо-канал', 'fixture_channel')]:
+            sid = store.create_search(1, kind, {})
+            claimed = store.claim_search(kinds={kind})
+            assert sid is not None and claimed is not None and claimed['id'] == sid
+            store.finish_search(sid, [{'name': name, 'url': 'https://t.me/' + username, 'members': 20,
+                                       'description': f'Описание: {name}'}])
+        return {'ok': True}
 
     @app.get('/')
     def page():

@@ -35,7 +35,8 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
                     N(id=2, username='spb_beauty', title='Маникюр Петербург', megagroup=True, participants_count=200),
                     N(id=3, username='old_beauty', title='Маникюр Москва', megagroup=True, participants_count=100)]
         client = AsyncMock()
-        client.side_effect = [N(chats=entities), N(full_chat=N(about="",participants_count=200))]
+        client.side_effect = [N(chats=entities), N(full_chat=N(about="",participants_count=25)),
+                              N(full_chat=N(about="",participants_count=200))]
         client.get_messages.side_effect = lambda ent, **_: [N(date=now-timedelta(days=30 if ent.id==3 else 1), action=None, message='Есть вопрос')]
         yt = AsyncMock(side_effect=AssertionError('YouTube запрещён для чатов'))
         items = {}
@@ -56,6 +57,16 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         await collect(client, {'kind':'channels','project':'дизайн','filters':{'min_members':50,'source_days':7,'comments_only':True}}, items,yt)
         self.assertEqual(list(items),['design_two'])
         yt.assert_awaited_once()
+
+    async def test_gets_description_for_admitted_group_without_using_it_as_a_filter(self):
+        from telethon.tl.functions.channels import GetFullChannelRequest
+        ent = N(id=10, username='design_one', title='Дизайн', megagroup=True, participants_count=100)
+        client = AsyncMock(side_effect=[N(chats=[ent]), N(full_chat=N(about='Правила; и описание', participants_count=100))])
+        client.get_messages.return_value = []
+        items = {}
+        await collect(client, {'kind':'groups','project':'дизайн','filters':{}}, items, AsyncMock())
+        self.assertEqual(items['design_one'].get('description'), 'Правила; и описание')
+        self.assertIsInstance(client.await_args.args[0], GetFullChannelRequest)
 
     def test_freshness_is_strict(self):
         now=datetime.now(timezone.utc)

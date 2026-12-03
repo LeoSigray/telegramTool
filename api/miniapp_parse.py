@@ -153,16 +153,19 @@ def _lead_evidence(candidate) -> dict:
     return evidence
 
 
-def _to_leads(people: list) -> list[dict]:
+def _to_leads(people: list, *, with_description: bool = False) -> list[dict]:
     out = []
     for c in people:
         au = getattr(c, "author", None)
         if not au or not au.username:
             continue
         quote = " ".join((c.msg.text or "").split())[:200] if getattr(c.msg, "msg_id", 0) else ""
-        out.append({"username": au.username, "user_id": c.msg.sender_id, "name": au.name,
-                    "tier": getattr(c, "tier", "C"), "interest": getattr(c, "interest", 0.0),
-                    "why": quote or getattr(c, "why", ""), "evidence": _lead_evidence(c)})
+        lead = {"username": au.username, "user_id": c.msg.sender_id, "name": au.name,
+                "tier": getattr(c, "tier", "C"), "interest": getattr(c, "interest", 0.0),
+                "why": quote or getattr(c, "why", ""), "evidence": _lead_evidence(c)}
+        if with_description:
+            lead["description"] = (getattr(au, "about", None) or "").strip()[:1024]
+        out.append(lead)
     return out
 
 
@@ -318,7 +321,7 @@ def _collect_people(people: list, search: dict, items: dict, limit: int | None) 
                (person.kind == "hot" or getattr(person, "confirmed_memberships", 0) >= filters.get("min_chats", 0))]
     if len(matched) != len(people):
         log.info("[miniapp-parse] поиск %s: фильтры людей отсеяли %s из %s", search["id"], len(people)-len(matched), len(people))
-    leads = _to_leads(matched)
+    leads = _to_leads(matched, with_description=True)
     contacted = an.already_contacted([lead["username"].lower() for lead in leads]) if leads else set()
     for lead in leads:
         if limit is not None and len(items) >= limit:

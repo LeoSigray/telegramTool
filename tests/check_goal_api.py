@@ -58,4 +58,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (connected['handle'],connected['description'],connected['text']) == ('ios_jobs',setup['niche'],'Сохранённый текст')
         batch2 = client.post(base+'search-batches', json=specs, headers=headers).json()['id']
         assert store.get_search(2, batch2)['filters']['brief'] == setup['niche']
-        print('HTTP: ниша, цель, режимы, изоляция, валидация, владение, отзыв, TTFL — проверено; отправка отсутствует')
+        assert client.post(base+f'search-batches/{batch2}/cancel', headers=headers).status_code == 200
+        assert client.post('/fixture/seed-export').status_code == 200
+        for kind, username, description in [('people', 'fixture_person', 'Публичное био стенда'),
+                                             ('groups', 'fixture_group', 'Описание: Демо-чат'),
+                                             ('channels', 'fixture_channel', 'Описание: Демо-канал')]:
+            export = client.get(base + 'search-export/' + kind)
+            assert export.status_code == 200 and export.headers['cache-control'] == 'no-store'
+            items = export.json()['items']
+            assert len(items) == 1 and (items[0]['username'], items[0]['description']) == (username, description)
+            assert client.get(base + 'search-export/' + kind, headers=headers).json() == {'items': []}
+        assert client.get(base + 'search-export/invalid').status_code == 422
+        assert client.post(base+'search-goal', json={'goal':'Другая цель'}).status_code == 200
+        assert client.get(base + 'search-export/people').json() == {'items': []}
+        print('HTTP: ниша, цель, владение, отзыв, TTFL и экспорт трёх типов — проверено; отправка отсутствует')

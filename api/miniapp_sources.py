@@ -72,6 +72,7 @@ async def collect(client, search, items, youtube, *, on_found=None):
     candidates = {}
     misses = {"topic": 0, "city": 0, "size": 0, "activity": 0, "spam": 0, "excluded": 0, "comments": 0, "access": 0, "goal": 0}
     search_errors = 0
+    about_budget = 8.0  # Дополнительное чтение описаний не должно задерживать выдачу надолго.
 
     def add(ent):
         name = (getattr(ent, "username", None) or "").lower()
@@ -106,6 +107,7 @@ async def collect(client, search, items, youtube, *, on_found=None):
                 log.warning("[search-sources] Telegram: %s", type(exc).__name__)
 
         async def inspect(entries):
+            nonlocal about_budget
             for name, ent in entries:
                 if not groups and len(items) >= 30:
                     return
@@ -115,7 +117,9 @@ async def collect(client, search, items, youtube, *, on_found=None):
                     members = getattr(ent, "participants_count", None)
                     metadata = words(f"{title} {name} {about}")
                     topic_ok = any(term and term <= metadata for term in required)
-                    if members is None or not topic_ok or not city_terms <= metadata or not groups or (excluded and not about):
+                    full_needed = (members is None or not topic_ok or not city_terms <= metadata
+                                   or not groups or bool(excluded and not about))
+                    if full_needed:
                         full = (await client(GetFullChannelRequest(ent))).full_chat
                         about = getattr(full, "about", "") or about
                         members = getattr(full, "participants_count", None) or members
@@ -166,11 +170,28 @@ async def collect(client, search, items, youtube, *, on_found=None):
                         if not isinstance(verdict, dict) or verdict.get("suitable") is not True:
                             misses["goal"] += 1
                             continue
+                    flood = None
+                    if groups and not about and not full_needed and about_budget > 0:
+                        # Только после допуска. Пустое/недоступное описание не отменяет карточку.
+                        loop = asyncio.get_running_loop()
+                        start = loop.time()
+                        try:
+                            async with asyncio.timeout(min(1.5, about_budget)):
+                                result = await client(GetFullChannelRequest(ent))
+                                about = getattr(getattr(result, "full_chat", None), "about", "") or ""
+                        except FloodWaitError as error:
+                            flood = error
+                        except (RPCError, TimeoutError, ValueError, OSError):
+                            pass
+                        finally:
+                            about_budget -= loop.time() - start
                     items[name] = {"name": title, "url": f"https://t.me/{name}", "members": members,
-                                   "last_activity": newest.isoformat() if newest else None,
+                                   "description": about.strip()[:1024], "last_activity": newest.isoformat() if newest else None,
                                    **({"comments": comments} if not groups else {"topic_score": topic_score, "topic_phrase": topic_phrase})}
                     if on_found is not None:
                         on_found()
+                    if flood is not None:
+                        raise flood
                 except FloodWaitError:
                     raise
                 except (RPCError, ValueError, OSError):

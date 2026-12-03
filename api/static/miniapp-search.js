@@ -525,11 +525,16 @@ const SearchFlow = (() => {
     return "Найдено " + row.count;
   }
 
-  async function exportResults(kind, items) {
-    if (!items.length) return;
+  async function exportResults(kind, visible) {
+    if (!visible.length) return;
+    const {items} = await api("search-export/" + kind);
+    if (!items.length) { toast("Нет результатов для экспорта"); return; }
     const people = kind === "people";
-    const columns = people ? ["Имя"] : ["Название", kind === "groups" ? "Участники" : "Подписчики", "Ссылка"];
-    const rows = items.map(item => people ? [item.name] : [item.name, item.members, item.url]);
+    const columns = [people ? "Имя" : "Название", "Ник", "Описание"];
+    if (!people) columns.push(kind === "groups" ? "Участники" : "Подписчики");
+    columns.push("Ссылка");
+    const rows = items.map(item => [item.name, item.username, item.description,
+      ...(people ? [] : [item.members]), item.url]);
     const cell = value => {
       const text = String(value ?? "");
       // Значения из Telegram не должны запускать формулы в таблице.
