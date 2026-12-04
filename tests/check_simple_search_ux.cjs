@@ -52,7 +52,7 @@ test('online badge shows only the real count and the online label', () => {
   assert.equal(text, '3 онлайн');
 });
 test('secondary result actions use compact buttons and keep the original targets', async () => {
-  const {flow, area} = fixture({}, [{name:'Первый'}, {name:'Второй',conversation_id:22}]);
+  const {flow, area} = fixture({}, [{name:'Первый',outreach:'new'}, {name:'Второй',conversation_id:22}]);
   await flow.collections();
   for (const [target,label] of [['id="searchExport"','Экспорт'],['data-feed-recipient="0"','Написать'],['data-outreach-chat="1"','Диалог']]) {
     assert.match(area.innerHTML, new RegExp(`<button[^>]*class="search-action(?: [^"]*)?"[^>]*${target}[^>]*>\\s*<span>${label}</span></button>`));

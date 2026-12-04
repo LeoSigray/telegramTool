@@ -69,6 +69,31 @@ class PaidOutreachApiTest(unittest.TestCase):
         assert user is not None
         self.assertEqual(user['balance'], 10)
 
+    def test_entire_selection_over_ten_queues_atomically_with_paid_balance(self):
+        sid = store.create_search(1, 'people', {})
+        assert sid is not None
+        self.sid = sid
+        store.claim_search()
+        store.finish_search(sid, [{'name': f'Имя {i}', 'username': f'bulk_person_{i}'} for i in range(110)])
+        store.create_payment(1, pack_id='fixture', messages=73, amount=5, currency='XTR', method='stars', payload='bulk')
+        store.mark_paid('bulk', charge_id='bulk_charge')
+        self.send(0).raise_for_status()
+        sent = store.oldest_waiting_tap(1)
+        assert sent is not None
+        store.finish_tap(sent['id'], status='sent')
+        self.send(1).raise_for_status()
+        batch = list(range(2, 67)) + [109]
+        self.assertEqual(self.send(*batch, 0).status_code, 409)
+        self.assertEqual(self.send(*batch, 1).status_code, 409)
+        self.assertEqual(store.pending_taps(1), 1)
+        self.assertEqual(store.paid_messages(1), 71)
+        response = self.send(*batch)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {'queued': 66, 'balance': 5})
+        self.assertEqual(store.pending_taps(1), 67)
+        self.assertEqual(self.send(*batch).status_code, 409)
+        self.assertEqual(store.paid_messages(1), 5)
+
     def test_search_checkout_only_exposes_stars_and_supported_bot_command(self):
         packs = self.client.get('/miniapp/api/packs').json()
         self.assertEqual([method['id'] for method in packs['methods']], ['stars'])

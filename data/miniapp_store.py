@@ -1006,7 +1006,7 @@ def _queue_outreach_item(c, tg_id, username, item, lead, text, free):
     _bump_tap_counters(c, tg_id)
 
 
-def enqueue_outreach(tg_id: int, recipients: list[tuple[int, int]], text: str, max_pending: int,
+def enqueue_outreach(tg_id: int, recipients: list[tuple[int, int]], text: str, max_pending: int | None = None,
                      *, free: bool = False) -> tuple[str, int]:
     """Пачка либо полностью попадает в обычную очередь, либо не меняет её."""
     if not recipients:
@@ -1031,10 +1031,11 @@ def enqueue_outreach(tg_id: int, recipients: list[tuple[int, int]], text: str, m
             seen.add(username)
             plan.append((username, item, lead))
         count = len(plan)
-        pending = c.execute("SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status IN ('queued','sending')",
-                            (tg_id,)).fetchone()[0]
-        if pending + count > max_pending:
-            return "busy", 0
+        if max_pending is not None:
+            pending = c.execute("SELECT COUNT(*) FROM mini_taps WHERE tg_id=? AND status IN ('queued','sending')",
+                                (tg_id,)).fetchone()[0]
+            if pending + count > max_pending:
+                return "busy", 0
         if not free and _paid_messages(c, tg_id) < count:
             return "payment", 0
         for username, item, lead in plan:

@@ -120,6 +120,29 @@ test('если результат опубликовали во время ст�
   assert.equal(fx.$('home-count-groups').textContent, '2 в базе');
 });
 
+test('можно выбрать больше десяти, а выбрать всех отмечает только доступных людей', async () => {
+  const people = Array.from({length: 70}, (_,id) => ({id, search_id: 7, name:`Человек ${id}`, outreach:'new'}));
+  people[0].outreach = 'sent';
+  people[1].outreach = 'reserved';
+  people[2].outreach = 'failed';
+  people[3].conversation_id = 42;
+  const fx = fixture({kind:'people'}, () => assert.fail('выбор не отправляет сообщение'),
+    () => Promise.resolve({people, groups:[], channels:[]}));
+  fx.S.tab = 'collections';
+  await fx.flow.collections();
+  fx.$('outreachSelect').onclick();
+  assert.match(fx.html(), /id="outreachAll"[^>]*>Выбрать всех/);
+  assert.equal(fx.$('outreachPickedCount').textContent, '0 из 66');
+  const checks = [...fx.html().matchAll(/data-outreach-pick="(\d+)"/g)].map(m => ({dataset:{outreachPick:m[1]}, checked:false}));
+  fx.$('searchFlowScreen').querySelectorAll = selector => selector === '[data-outreach-pick]' ? checks : [];
+  fx.$('outreachAll').onclick();
+  assert.equal(fx.$('outreachPickedCount').textContent, '66 из 66');
+  assert.deepEqual(checks.filter(c => c.checked).map(c => Number(c.dataset.outreachPick)), Array.from({length:66}, (_,i) => i+4));
+  fx.$('outreachAll').onclick();
+  assert.equal(fx.$('outreachPickedCount').textContent, '0 из 66');
+  assert.equal(fx.$('outreachCompose').disabled, true);
+});
+
 test('скрытый радар не меняет фазу на каждом ответе, а дома показывает свежий статус', async () => {
   const phases = ['running', 'queued'];
   const fx = fixture({kind:'people'}, (_path, method) => Promise.resolve(method === 'POST' ? {id:7} :
