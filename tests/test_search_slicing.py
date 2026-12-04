@@ -69,7 +69,12 @@ class SearchSlicingTest(unittest.IsolatedAsyncioTestCase):
                 await parser._run_cancelable_search(row)
         self.assertEqual([row['status'] for row in store.get_search_batch(1, sid)], ['queued'] * 3)
         self.assertEqual(self.row(1, sid + 1)['items'], [group_card])
-        self.now += parser.PEOPLE_PASS_PAUSE_SEC + 1
+        # Короткий раунд отдаёт слот на 15 секунд и не сдвигает общий дедлайн.
+        self.assertEqual(self.row(1, sid + 1)['ready_at'], self.now + 15)
+        self.assertEqual(self.row(1, sid + 2)['ready_at'], self.now + 15)
+        self.now += 14
+        self.assertIsNone(store.claim_search())
+        self.now += 1
         resumed = self.claim(sid)
         self.assertEqual(resumed['deadline_at'], deadline)
         self.assertGreater(resumed['round_index'], 0)

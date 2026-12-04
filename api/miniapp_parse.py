@@ -51,7 +51,7 @@ PREWARM = int(os.getenv("MINIAPP_PREWARM", "2") or 2)
 PREWARM_RETRY_SEC = float(os.getenv("MINIAPP_PREWARM_RETRY", "900") or 900)
 ACCOUNT_TRIES = 3               # предел числа аккаунтов за один проход
 IDLE_SEC = 3.0
-PEOPLE_PASS_PAUSE_SEC = 90
+PEOPLE_PASS_PAUSE_SEC = 15      # Пауза между раундами поиска, не ограничение Telegram.
 # По одному заданию на тип — два поиска людей не пишут один профиль одновременно.
 _SEARCH_KINDS = {"people", "groups", "channels"}
 _busy_clients: set[str] = set()
