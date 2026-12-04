@@ -23,7 +23,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, FrozenMethodInvalidError
 from telethon.tl.functions.contacts import ResolveUsernameRequest
 
 from data import analytics as an
@@ -33,7 +33,7 @@ from parsing.smart.run import ChannelProfileUnavailable, run_smart_parse
 from parsing.smart.settings import OUT_DIR, Params
 from .client_pool import pool
 from .miniapp_features import search_flow
-from .miniapp_sources import collect as collect_sources, fresh_enough
+from .miniapp_sources import SourcePass, collect as collect_sources, fresh_enough
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ RESERVE = 10                    # запасные кандидаты: если 
 # время человек и ищется. К нажатию он уже готов, и поиск не запускается вовсе.
 PREWARM = int(os.getenv("MINIAPP_PREWARM", "2") or 2)
 PREWARM_RETRY_SEC = float(os.getenv("MINIAPP_PREWARM_RETRY", "900") or 900)
-ACCOUNT_TRIES = 3               # сколько аккаунтов пробовать, если поиск прервал лимит Telegram
+ACCOUNT_TRIES = 3               # предел числа аккаунтов за один проход
 IDLE_SEC = 3.0
 PEOPLE_PASS_PAUSE_SEC = 90
 # По одному заданию на тип — два поиска людей не пишут один профиль одновременно.
@@ -74,6 +74,7 @@ def _mark_flood(name: str, seconds: int) -> None:
 def _available_clients(exclude: set[str]) -> list[str]:
     now = time.time()
     return [name for name in pool.list_active() if name not in exclude and name not in _busy_clients
+            and not store.state_get(f"parse_frozen:{name}")
             and health.is_available(name) and _flooded_until(name) < now]
 
 
@@ -376,6 +377,7 @@ async def _find_sources(user, search, items):
     run_log = RunLog(log_path, echo=False)
     source_store = None
     tried = set()
+    progress = SourcePass(len(items) if search.get('deadline_at') is not None else 0)
 
     async def youtube(queries):
         nonlocal source_store
@@ -395,16 +397,25 @@ async def _find_sources(user, search, items):
                 name, client = picked
                 tried.add(name)
                 try:
-                    return await collect_sources(client, search, items, youtube,
+                    return await collect_sources(client, search, items, youtube, progress=progress,
                         on_found=lambda: store.publish_search_results(search['id'], list(items.values())))
+                except FrozenMethodInvalidError:
+                    # Отдельный карантин поиска, а не удаление сессии из общего пула.
+                    store.state_set(f"parse_frozen:{name}", str(time.time()))
+                    log.warning("[miniapp-parse] поиск %s (%s): аккаунт %s в карантине поиска (FrozenMethodInvalidError)",
+                                search['id'], search['kind'], name)
                 except FloodWaitError as error:
                     _mark_flood(name, error.seconds)
         if not items:
             raise RuntimeError("Нет доступного аккаунта для поиска источников")
     finally:
-        if source_store is not None:
-            source_store.close()
-        run_log.close()
+        # YouTube не использует Telegram, поэтому сохраняется при смене аренды.
+        try:
+            await progress.close()
+        finally:
+            if source_store is not None:
+                source_store.close()
+            run_log.close()
 
 
 def _search_minutes(search: dict) -> float:
